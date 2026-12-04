@@ -9,6 +9,7 @@ import {
   RefreshCw,
   FastForward,
   RotateCcw,
+  Shuffle,
   Users,
   X,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import { InputPanel } from '@/components/clinical/input-panel';
 import { DatasetPreview } from '@/components/clinical/dataset-preview';
 import { Choice } from '@/components/clinical/choice';
 import { AlertBudgetPanel, useAlertSetting } from '@/components/clinical/alert-budget-panel';
+import { SystemSwitch } from '@/components/clinical/system-switch';
 import { withAlertSetting } from '@/lib/alert-budget';
 import {
   api,
@@ -165,6 +167,7 @@ export default function App() {
   // The static demo is read-only: no data entry or local dataset preview.
   const input = !STATIC_DEMO && route === '/input';
   const dataset = !STATIC_DEMO && route === '/dataset';
+  const system = route === '/system';
   const detailId = route.startsWith('/patients/')
     ? decodeURIComponent(route.slice(10))
     : '';
@@ -300,15 +303,15 @@ export default function App() {
         <div className="page-heading">
           <div>
             <p className="eyebrow">
-              {dataset ? 'LOCAL DATASET' : input
+              {system ? 'RECORD SYSTEM SWITCH' : dataset ? 'LOCAL DATASET' : input
                 ? 'DATA ENTRY'
                 : detailId
                   ? 'PATIENT DETAIL'
                   : 'PATIENT MONITORING'}
             </p>
-            <h1>{dataset ? 'Dataset preview' : input ? 'Data entry' : detailId ? 'Patient detail' : 'Patient monitoring'}</h1>
+            <h1>{system ? 'Switch record system' : dataset ? 'Dataset preview' : input ? 'Data entry' : detailId ? 'Patient detail' : 'Patient monitoring'}</h1>
             <p className="muted">
-              {dataset ? 'Match local CSV files by patient and review measurements before and after ICU admission.' : input
+              {system ? 'The alert layer adapts itself to the new system from its first local patients.' : dataset ? 'Match local CSV files by patient and review measurements before and after ICU admission.' : input
                 ? 'Register patients, add observations, or import local model results.'
                 : detailId
                   ? 'Continuous observations and full history, replayed by actual availability time.'
@@ -316,10 +319,16 @@ export default function App() {
             </p>
           </div>
           <div className="toolbar">
-            {detailId && (
+            {(detailId || system) && (
               <Button variant="outline" onClick={() => navigate('/')}>
                 <ArrowLeft size={16} />
                 Back to overview
+              </Button>
+            )}
+            {!system && (
+              <Button variant={STATIC_DEMO ? 'default' : 'outline'} onClick={() => navigate('/system')}>
+                <Shuffle size={16} />
+                Switch record system
               </Button>
             )}
             {!STATIC_DEMO && (
@@ -345,11 +354,12 @@ export default function App() {
         {STATIC_DEMO && (
           <div className="notice" role="note">
             Public demo: four synthetic patients replayed hour by hour with the locked AKI model and alert policy v3.
-            Read-only; no real patient data. Use +1 h / +6 h to move the ICU clock, and the unit alert setting to see
-            how warnings change with the false-alert budget.
+            No real patient data. Use +1 h / +6 h to move the ICU clock, the unit alert setting to see how warnings
+            change with the false-alert budget, and "Switch record system" to watch the alert layer adapt itself to a
+            new record system.
           </div>
         )}
-        {!input && !dataset && <AlertBudgetPanel />}
+        {!input && !dataset && !system && <AlertBudgetPanel onAdapt={() => navigate('/system')} />}
         {error && (
           <div className="notice error" role="alert">
             <span>{error}</span>
@@ -378,7 +388,7 @@ export default function App() {
             . Check the file contract on the Data entry tab.
           </div>
         )}
-        {dataset ? <DatasetPreview /> : input ? (
+        {system ? <SystemSwitch onOpenWard={() => navigate('/')} /> : dataset ? <DatasetPreview /> : input ? (
           <InputPanel
             patients={patients}
             selected={detailId}

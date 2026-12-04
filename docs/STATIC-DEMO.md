@@ -33,6 +33,26 @@ top-five drivers computed for the synthetic patients.
   alarms. At budget 0.15 Demo C's 7 warning hours drop to 1, but Demo B is warned from ICU hour 27 instead of 18; at
   budget 0.40 Demo B is warned from hour 3, and Demo C for 18 hours. A stricter budget means fewer false alerts but
   later warnings.
+- **Switch record system** (header button, page `/system`): the automatic adaptation of the alert layer after a move to
+  another record system (Step 3 of the project), run live in the browser. Choose "CareVue model -> MetaVision ICU" or
+  the reverse, the unit's false-alert budget and the number of local patients, then **Switch**. Seven steps appear in
+  turn: collect local patients, label them from their own later creatinine, measure the drift (actual / predicted AKI),
+  **recalibrate** (Platt refit, calibration plot before/after), **certify the threshold** (Learn-then-Test table, strict
+  to loose, 95% confidence), check on 10,000 later patients of the new system (policy v3 unchanged vs adapted), and
+  apply to the ward. Applying (automatic by default) recalibrates the displayed 24 h and 12 h risks of the four demo
+  patients and moves their threshold line; the Unit alert setting panel shows the active site setting with **Roll
+  back**. A second panel then repeats the adaptation on 40 fresh local samples and shows how often the budget holds,
+  next to certifying on old-system patients only (the study's 65% vs 98%). **Repeat with another local sample** shows
+  the sampling variation; **Site configuration (JSON)** downloads the result.
+  - The procedure is the project's own (`dashboard/web/lib/site-adaptation.ts`, a port of
+    `src/aki_report/budget.py`; `tests/site-adaptation.test.ts` checks it against the Python functions). The patients
+    are simulated, because the public site holds no MIMIC data and no model weights: hourly risks whose drift after a
+    switch matches the study (actual / predicted 1.16 for CareVue -> MetaVision, 0.86 for MetaVision -> CareVue). The
+    page states this and shows the MIMIC study numbers beside the simulated ones.
+  - **Adapt from our own CSV** runs the same steps on a file of real local risks (columns `patient_id, icu_hour,
+    risk_24h, risk_12h, aki_onset_hour, icu_discharge_hour`; two thirds adapt, one third checks). The file is read in
+    the browser and not uploaded. **Example CSV** downloads a simulated file in that format.
+  - `/system?run=cv-mv` (or `mv-cv`, optionally `&budget=0.2`) starts the switch when the page opens.
 - Story for a presentation: Demo B (sepsis) is warned from ICU hour 18 and stays warned through hour 72 (55 hours);
   Demo C (post cardiac surgery, chronic kidney disease, creatinine stays near baseline) has a 24 h risk of at least
   21% in 17 hours, but the 12 h confirmation rule of policy v3 shows a warning in only 7 of them; Demos A and D never

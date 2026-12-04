@@ -88,6 +88,12 @@ results ([docs/FINAL-ANALYSES.md](../docs/FINAL-ANALYSES.md), section 3.2). Warn
 filter follow the setting at once. It is a display setting of this browser: stored predictions and exported files keep
 policy v3. `?budget=0.2` in the address preselects a budget.
 
+**Switch record system** (header button) shows the alert layer adapting itself to another record system: it collects
+local patients, labels them from creatinine, refits the Platt calibration and certifies the threshold for the unit's
+budget (Learn-then-Test), checks the result on later patients and applies it to the patient charts, with roll-back.
+It runs in the browser on simulated patients, or on a CSV of the site's own hourly risks; see
+[docs/STATIC-DEMO.md](../docs/STATIC-DEMO.md).
+
 ## Local CSV dataset preview
 
 Create `icu_pre_admission_data` in the project root and place these files inside it:

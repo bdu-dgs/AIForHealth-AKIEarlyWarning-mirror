@@ -15,7 +15,7 @@ import { Slider } from '@/components/ui/slider';
 import { Choice } from './choice';
 import { ClinicalChart } from './chart';
 import { useAlertSetting } from './alert-budget-panel';
-import { withAlertSetting } from '@/lib/alert-budget';
+import { displayedRisk, horizonHours, withAlertSetting } from '@/lib/alert-budget';
 import {
   api,
   history,
@@ -311,9 +311,10 @@ export function PatientView({
   const trajectory = current?.trajectories.find(
     (t) => t.metric + '|' + t.unit === metricKey,
   );
+  // A site setting (adapted to a new record system) shows recalibrated 24 h and 12 h risks.
   const riskPoints = predictions.map((p) => ({
     t: +new Date(p.origin_time),
-    v: p.risk,
+    v: displayedRisk(p.risk, horizonHours(p), setting),
     confidence: p.data_confidence,
   }));
   const content = (
