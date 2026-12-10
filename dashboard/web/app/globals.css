@@ -426,6 +426,14 @@ footer {
   color: #b22c3c;
   background: #fff0f1;
 }
+.status-reason {
+  display: block;
+  margin-top: 5px;
+  max-width: 260px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #8a6420;
+}
 .patient-chart {
   min-width: 0;
   padding: 0 8px 8px;
@@ -498,8 +506,8 @@ footer {
 .legend-dot {
   display: inline-block;
   background: #298c89;
-  width: 5px;
-  height: 5px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   margin-right: 5px;
 }
@@ -1479,5 +1487,222 @@ footer {
   .adapt-bar-track {
     grid-column: 1/-1;
     grid-row: 2;
+  }
+}
+
+/* Switch record system: intro, data, video */
+.adapt-why {
+  background: #f6f9fa;
+  border: 1px solid #e3ebef;
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #34495a;
+}
+.adapt-why h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.adapt-why ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.adapt-why li + li {
+  margin-top: 4px;
+}
+.adapt-why a {
+  color: #1f7a77;
+  text-decoration: underline;
+}
+.adapt-why .choice {
+  width: 100%;
+  margin: 4px 0 6px;
+}
+.adapt-form.wide {
+  grid-column: 1/-1;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+.adapt-form.wide label:first-child {
+  grid-column: auto;
+}
+.adapt-datasets {
+  padding: 18px 22px;
+}
+.adapt-datasets > .muted {
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+.adapt-dataset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.adapt-dataset-grid.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.adapt-dataset {
+  border: 1px solid #e3ebef;
+  border-top: 4px solid #7f929d;
+  border-radius: 10px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+.adapt-dataset.carevue {
+  border-top-color: #4f7cc0;
+}
+.adapt-dataset.metavision {
+  border-top-color: #c0864f;
+}
+.adapt-dataset > .muted {
+  font-size: 12px;
+  margin: 4px 0 8px;
+}
+.adapt-dataset dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 10px 0;
+}
+.adapt-dataset dt {
+  font-size: 11px;
+  color: #7f929d;
+}
+.adapt-dataset dd {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #213849;
+}
+.adapt-sample {
+  min-width: 0;
+  width: 100%;
+  font-size: 11.5px;
+}
+.adapt-differences {
+  margin-top: 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #34495a;
+}
+.adapt-differences ol {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  list-style: decimal;
+}
+.adapt-why ul {
+  list-style: disc;
+}
+@media (max-width: 900px) {
+  .adapt-dataset-grid,
+  .adapt-dataset-grid.three,
+  .adapt-form.wide {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Public demo landing: the two points of the project, then how to read a card. */
+.hero {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin: 18px 0 10px;
+}
+.hero-card {
+  position: relative;
+  background: white;
+  border: 1px solid #dee6eb;
+  border-radius: 12px;
+  padding: 20px 22px 20px 64px;
+}
+.hero-card.accent {
+  border-color: #9cc9d9;
+  background: linear-gradient(135deg, #ffffff 55%, #e9f5f9);
+}
+.hero-card h2 {
+  margin: 0 0 8px;
+  font-size: 19px;
+}
+.hero-card p {
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #46606f;
+}
+.hero-step {
+  position: absolute;
+  left: 20px;
+  top: 20px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #1c6f8c;
+  color: white;
+  font-weight: 700;
+}
+.hero-rule {
+  font-size: 13px;
+  color: #46606f;
+  margin: 0 0 14px;
+}
+.hero-rule .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #cf424d;
+  margin: 0 3px 0 2px;
+}
+.try-model {
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  border-color: #9cc9d9;
+}
+.try-model h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 17px;
+}
+.try-model p.muted {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.try-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.try-form label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.try-form input {
+  width: 110px;
+}
+.try-result {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.try-result.warn {
+  background: #fdecee;
+  color: #9a2b35;
+}
+.try-result.ok {
+  background: #e7f5ef;
+  color: #246d50;
+}
+@media (max-width: 860px) {
+  .hero {
+    grid-template-columns: 1fr;
   }
 }

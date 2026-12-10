@@ -1,6 +1,8 @@
 /**
- * "Switch record system": the alert layer adapts itself to a new record system from local patients
- * (lib/site-adaptation.ts, run in a web worker). Steps are revealed one by one so the procedure can be followed.
+ * "Switch record system": what happens when the AKI model moves to an ICU that charts with another record system,
+ * and how the alert layer adapts itself from the new system's first local patients (lib/site-adaptation.ts, run in a
+ * web worker). Public site: two synthetic datasets and a stand-in model trained in the browser. Local website: the
+ * same steps on real MIMIC-III patients scored by the real model (aggregate numbers only on screen).
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -8,34 +10,37 @@ import {
   ArrowRight,
   CheckCircle2,
   Circle,
+  Database,
   Download,
   Loader2,
-  RotateCcw,
+  Lock,
   Upload,
   XCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Choice } from './choice';
-import { useAlertSetting } from './alert-budget-panel';
-import { applySiteSetting, getSiteSetting, rollBackSiteSetting, type AlertSetting } from '@/lib/alert-budget';
+import { STATIC_DEMO } from '@/lib/api';
 import {
   DEFAULT_SEED,
   POLICY_V3_THRESHOLD,
+  SYSTEMS,
   SYSTEM_LABEL,
   type AdaptationCore,
   type AdaptationInput,
-  type AdaptationResult,
   type Calibration,
+  type DatasetSummary,
   type Guarantee,
   type Metrics,
+  type SampleRow,
+  type StandInModel,
   type SystemId,
 } from '@/lib/site-adaptation';
-import type { WorkerRequest } from '@/lib/site-adaptation.worker';
+import type { Direction, WorkerRequest } from '@/lib/site-adaptation.worker';
 
-const SCENARIOS: { value: string; label: string; trainedOn: SystemId; newSystem: SystemId }[] = [
-  { value: 'cv-mv', label: 'CareVue model → MetaVision ICU', trainedOn: 'carevue', newSystem: 'metavision' },
-  { value: 'mv-cv', label: 'MetaVision model → CareVue ICU', trainedOn: 'metavision', newSystem: 'carevue' },
+const SCENARIOS: { value: Direction; label: string; trainedOn: SystemId; newSystem: SystemId }[] = [
+  { value: 'mv-cv', label: 'Model trained on MetaVision → CareVue ICU', trainedOn: 'metavision', newSystem: 'carevue' },
+  { value: 'cv-mv', label: 'Model trained on CareVue → MetaVision ICU', trainedOn: 'carevue', newSystem: 'metavision' },
 ];
 const SHORT: Record<SystemId, string> = { carevue: 'CareVue', metavision: 'MetaVision' };
 /** The same move in the MIMIC-III study (docs/FINAL-ANALYSES.md 2.4 and 3.1-3.2; test patients of the new system). */
@@ -43,12 +48,25 @@ const STUDY: Record<SystemId, { oe: [number, number]; falseAlerts: number; detec
   metavision: { oe: [1.16, 1.01], falseAlerts: 0.19, detection: 0.674, heldOld: 1, heldLocal: 1 },
   carevue: { oe: [0.86, 0.93], falseAlerts: 0.258, detection: 0.67, heldOld: 0.646, heldLocal: 0.976 },
 };
+/** The recorded local-website run (public/video/); shown only on the public site. */
 const REPEATS = 40;
-const STEPS = ['collect', 'label', 'drift', 'recalibrate', 'certify', 'check', 'apply'] as const;
+const STEPS = ['model', 'collect', 'label', 'drift', 'recalibrate', 'certify', 'check', 'result'] as const;
 
 const pct = (v: number, d = 1) => (v * 100).toFixed(d) + '%';
 const num = (v: number) => v.toLocaleString('en-US');
-type Outcome = { core: AdaptationCore; system: string; trainedOn: string; source: 'simulated' | 'uploaded'; input?: Required<AdaptationInput>; oldSystemOE?: number };
+type Source = 'synthetic' | 'real' | 'uploaded';
+type ModelInfo = { text: ReactNode; auroc?: number; oe?: number };
+type Outcome = {
+  core: AdaptationCore;
+  source: Source;
+  system: string;
+  trainedOn: string;
+  newSystem?: SystemId;
+  model: ModelInfo;
+  oldSystemOE?: number;
+  guarantee?: WorkerRequest;
+};
+type RealStatus = { available: boolean; files?: Record<string, { patients: number; rows: number; observed_over_expected_24h: number }> };
 
 function useWorker(onMessage: (m: { kind: string; [k: string]: unknown }) => void) {
   const worker = useRef<Worker | null>(null);
@@ -58,51 +76,102 @@ function useWorker(onMessage: (m: { kind: string; [k: string]: unknown }) => voi
     const w = new Worker(new URL('../../lib/site-adaptation.worker.ts', import.meta.url), { type: 'module' });
     w.onmessage = (e) => handler.current(e.data);
     worker.current = w;
+    w.postMessage({ kind: 'preview' } satisfies WorkerRequest);
     return () => w.terminate();
   }, []);
   return (request: WorkerRequest) => worker.current?.postMessage(request);
 }
 
-export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
-  const setting = useAlertSetting();
-  const [scenario, setScenario] = useState('cv-mv');
+export function SystemSwitch() {
+  const [data, setData] = useState<'synthetic' | 'real'>('synthetic');
+  const [real, setReal] = useState<RealStatus | null>(null);
+  const [scenario, setScenario] = useState<Direction>('mv-cv');
   const [budgetText, setBudgetText] = useState('0.25');
   const [patients, setPatients] = useState('1000');
-  const [autoApply, setAutoApply] = useState(true);
   const [seed, setSeed] = useState(DEFAULT_SEED);
   const [running, setRunning] = useState(false);
+  const [loadingReal, setLoadingReal] = useState(false);
+  const [preview, setPreview] = useState<{ summary: DatasetSummary; sample: SampleRow[] }[] | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [shown, setShown] = useState(0); // steps revealed
   const [collected, setCollected] = useState(0);
-  const [applied, setApplied] = useState<string | null>(getSiteSetting()?.site?.adaptedAt ?? null);
   const [guarantee, setGuarantee] = useState<Guarantee | null>(null);
   const [guaranteeDone, setGuaranteeDone] = useState(0);
   const [error, setError] = useState('');
-  const pending = useRef<{ source: 'simulated' | 'uploaded'; system: string; trainedOn: string; input?: AdaptationInput } | null>(null);
+  const pending = useRef<Omit<Outcome, 'core' | 'model' | 'oldSystemOE'> | null>(null);
   const choice = SCENARIOS.find((s) => s.value === scenario)!;
   const budget = Number(budgetText);
   const budgetValid = budget >= 0.05 && budget <= 1;
 
+  useEffect(() => {
+    if (STATIC_DEMO) return;
+    fetch('/api/system-switch/real')
+      .then((r) => (r.ok ? r.json() : { available: false }))
+      .then((s: RealStatus) => {
+        setReal(s);
+        if (s.available) {
+          setData('real');
+          setPatients('2000'); // real local samples of 1,000 meet the budget about 9 times in 10; 2,000 about 19 in 20
+        }
+      })
+      .catch(() => setReal({ available: false }));
+  }, []);
+
   const post = useWorker((m) => {
     if (m.kind === 'error') {
       setRunning(false);
+      setLoadingReal(false);
       setError(String(m.message));
-    } else if (m.kind === 'adapt' || m.kind === 'csv') {
-      const r = m.result as AdaptationResult | AdaptationCore;
-      const p = pending.current!;
-      setOutcome({
-        core: r,
-        system: p.system,
-        trainedOn: p.trainedOn,
-        source: p.source,
-        input: 'input' in r ? r.input : undefined,
-        oldSystemOE: 'oldSystemOE' in r ? r.oldSystemOE : undefined,
-      });
-    } else if (m.kind === 'progress') setGuaranteeDone(Number(m.done));
+    } else if (m.kind === 'preview') setPreview(m.result as typeof preview);
+    else if (m.kind === 'loading') setLoadingReal(true);
+    else if (m.kind === 'file') download(new Blob([String(m.text)], { type: 'text/csv' }), String(m.name));
+    else if (m.kind === 'progress') setGuaranteeDone(Number(m.done));
     else if (m.kind === 'guarantee') setGuarantee(m.result as Guarantee);
-    else if (m.kind === 'example') {
-      const blob = new Blob([String(m.text)], { type: 'text/csv' });
-      download(blob, 'example_local_patients_metavision.csv');
+    else if (m.kind === 'adapt' || m.kind === 'csv' || m.kind === 'real') {
+      setLoadingReal(false);
+      const p = pending.current!;
+      if (m.kind === 'adapt') {
+        const r = m.result as AdaptationCore & { model: StandInModel; oldSystemOE: number };
+        setOutcome({
+          ...p,
+          core: r,
+          oldSystemOE: r.oldSystemOE,
+          model: {
+            text: (
+              <>
+                Risk model for the 24 h and 12 h horizons, trained just now in this browser on{' '}
+                {num(r.model.patients)} synthetic {SHORT[r.model.trainedOn]} patients.
+              </>
+            ),
+            auroc: r.model.auroc24,
+            oe: r.model.oe,
+          },
+        });
+      } else if (m.kind === 'real') {
+        const r = m.result as AdaptationCore & { oldSystemOE: number; oldAuroc24: number; poolPatients: number };
+        setOutcome({
+          ...p,
+          core: r,
+          oldSystemOE: r.oldSystemOE,
+          model: {
+            text: (
+              <>
+                The project's LightGBM model (246 inputs) retrained on {p.trainedOn} patients only (study
+                system-shift-v1), loaded on this computer. Its hourly 24 h and 12 h risks for real MIMIC-III ICU
+                patients were computed beforehand (scripts/export_real_switch_data.py); patient rows never leave this
+                computer and the page shows aggregate numbers only.
+              </>
+            ),
+            auroc: r.oldAuroc24,
+            oe: r.oldSystemOE,
+          },
+        });
+      } else
+        setOutcome({
+          ...p,
+          core: m.result as AdaptationCore,
+          model: { text: <>Your risks from the uploaded file (whatever model produced them).</> },
+        });
     }
   });
 
@@ -117,89 +186,63 @@ export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
     pending.current = meta;
     post(request);
   };
-  const run = (sample = seed) => {
+  const run = (sample = seed, which = choice, b = budget, n = Number(patients)) => {
     setSeed(sample);
-    const input: AdaptationInput = {
-      trainedOn: choice.trainedOn,
-      newSystem: choice.newSystem,
-      budget,
-      localPatients: Number(patients),
-      seed: sample,
-    };
-    start({ kind: 'adapt', input }, { source: 'simulated', system: SHORT[choice.newSystem], trainedOn: SHORT[choice.trainedOn], input });
+    const meta = { system: SHORT[which.newSystem], trainedOn: SHORT[which.trainedOn], newSystem: which.newSystem };
+    if (data === 'real') {
+      start(
+        { kind: 'real', direction: which.value, budget: b, localPatients: n, seed: sample },
+        { ...meta, source: 'real', guarantee: { kind: 'realGuarantee', direction: which.value, budget: b, localPatients: n, repeats: REPEATS } },
+      );
+      return;
+    }
+    const input: AdaptationInput = { trainedOn: which.trainedOn, newSystem: which.newSystem, budget: b, localPatients: n, seed: sample };
+    start({ kind: 'adapt', input }, { ...meta, source: 'synthetic', guarantee: { kind: 'guarantee', input, repeats: REPEATS } });
   };
   const upload = async (file: File) => {
     const text = await file.text();
-    start({ kind: 'csv', text, budget }, { source: 'uploaded', system: 'your site (' + file.name + ')', trainedOn: 'the locked model' });
+    start({ kind: 'csv', text, budget }, { source: 'uploaded', system: 'your site (' + file.name + ')', trainedOn: 'your model' });
   };
 
   // `?run=cv-mv` or `?run=mv-cv` (optionally `&budget=0.2`) starts the switch on opening, e.g. for a presentation.
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
     const pick = SCENARIOS.find((x) => x.value === q.get('run'));
-    if (!pick) return;
+    if (!pick || (!STATIC_DEMO && real === null)) return;
     const b = Number(q.get('budget') ?? 0.25);
-    const input: AdaptationInput = { trainedOn: pick.trainedOn, newSystem: pick.newSystem, budget: b, localPatients: 1000 };
     setScenario(pick.value);
     setBudgetText(String(b));
-    start({ kind: 'adapt', input }, { source: 'simulated', system: SHORT[pick.newSystem], trainedOn: SHORT[pick.trainedOn], input });
-  }, []);
+    run(DEFAULT_SEED, pick, b, real?.available ? 2000 : 1000);
+    window.history.replaceState(null, '', window.location.pathname);
+  }, [real]);
 
-  // Reveal: count local patients up, then one step every 0.8 s.
+  // Reveal: one step every 0.6 s, with the local patients counted up in step 2.
   useEffect(() => {
     if (!outcome) return;
     const total = outcome.core.local.patients;
-    if (collected < total) {
+    if (shown === 1 && collected < total) {
       const t = setTimeout(() => setCollected((c) => Math.min(total, c + Math.ceil(total / 25))), 40);
       return () => clearTimeout(t);
     }
     if (shown < STEPS.length - 1) {
-      const t = setTimeout(() => setShown((s) => s + 1), shown === 0 ? 300 : 800);
+      const t = setTimeout(() => setShown((s) => s + 1), shown === 0 ? 700 : 600);
       return () => clearTimeout(t);
     }
     if (running) {
       setRunning(false);
-      if (autoApply && outcome.core.threshold !== null) apply(outcome);
-      const p = pending.current;
-      if (p?.input) post({ kind: 'guarantee', input: p.input, repeats: REPEATS });
+      if (outcome.guarantee) post(outcome.guarantee);
     }
   }, [outcome, collected, shown, running]);
 
-  const apply = (o: Outcome) => {
-    const c = o.core;
-    if (c.threshold === null || !c.after) return;
-    const adaptedAt = new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
-    const s: AlertSetting = {
-      id: 'site',
-      budget,
-      threshold: c.threshold,
-      falseAlertsPerPatientDay: c.after.falseAlertsPerPatientDay,
-      detection: c.after.detection,
-      ppv: c.after.ppv,
-      leadHours: c.after.leadHours,
-      site: {
-        system: o.system,
-        trainedOn: o.trainedOn,
-        adaptedAt,
-        localPatients: c.local.patients,
-        c24: c.localCalibration.c24,
-        c12: c.localCalibration.c12,
-        source: o.source,
-      },
-    };
-    applySiteSetting(s);
-    setApplied(adaptedAt);
-  };
   const exportConfig = (o: Outcome) => {
     const c = o.core;
     const config = {
       kind: 'aki-site-alert-configuration',
       record_system: o.system,
-      model: 'locked AKI model (LightGBM no_dc), trained on ' + o.trainedOn,
+      model_trained_on: o.trainedOn,
+      data: o.source === 'real' ? 'real MIMIC-III patients (local computer)' : o.source === 'synthetic' ? 'synthetic patients' : 'uploaded site file',
       adapted_at: new Date().toISOString(),
       local_patients: c.local.patients,
-      local_patients_source: o.source,
-      labels: 'AKI within 12 h / 24 h from each patient\'s later creatinine (KDIGO), derived automatically',
       recalibration: { method: 'Platt refit on logit of the current risk', risk_24h: c.localCalibration.c24, risk_12h: c.localCalibration.c12 },
       alert_rule: {
         warn_when: '24 h risk >= threshold and 12 h risk >= threshold / 2 (recalibrated risks), 12 h cooldown',
@@ -217,38 +260,139 @@ export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
   const o = outcome;
   const c = o?.core;
   const status = (i: number) => (!o ? 'idle' : i < shown || (i === STEPS.length - 1 && shown === STEPS.length - 1 && !running) ? 'done' : i === shown ? 'running' : 'idle');
-  const drift = c ? Math.abs(c.oe.localBefore - 1) > 0.1 : false;
-  const study = o?.input ? STUDY[o.input.newSystem] : null;
-  const siteActive = setting.site !== undefined;
+  const drift = c ? Math.abs(c.oe.localBefore - 1) > 0.05 : false;
+  const study = o?.source === 'synthetic' && o.newSystem ? STUDY[o.newSystem] : null;
+  const isReal = data === 'real';
+  const realFiles = real?.files;
+  const file = (part: string) => realFiles?.[scenario + '_' + part + '.csv'];
 
   return (
     <div className="adapt">
-      <section className="panel adapt-setup">
+      <section className="panel adapt-setup adapt-intro">
         <div className="adapt-setup-text">
-          <h2>Move the model to a new record system</h2>
+          <h2>Move the model to an ICU with another record system</h2>
           <p className="muted">
-            After a switch the model still ranks patients well, but its risk percentages drift and a fixed threshold
-            no longer keeps the alert burden. The site fixes this by itself: it collects its first local patients,
-            labels them from their own later creatinine, refits the calibration and certifies the alert threshold
-            for the unit's false-alert budget.
+            MIMIC-III contains two ICU record systems: CareVue (2001-2008) and MetaVision (2008-2012). A model trained
+            on one still ranks the other's patients well, but its risk percentages drift, so a fixed alert threshold
+            gives the wrong number of alerts. The fix needs no retraining and no chart review: label the new system's
+            first patients from their own later creatinine, (1) refit the risk calibration and (2) certify the alert
+            threshold for the unit's false-alert budget. This page runs both steps.
           </p>
         </div>
-        <div className="adapt-form">
+        {STATIC_DEMO ? (
+          <div className="adapt-why">
+            <h3>
+              <Lock size={15} /> About this demonstration
+            </h3>
+            <ul>
+              <li>
+                The patients are synthetic: two ICU populations generated in your browser whose differences copy
+                CareVue and MetaVision (real MIMIC-III patients cannot be published).
+              </li>
+              <li>
+                Every step runs live and is the project's own method. On real MIMIC-III patients the same code
+                reproduces the study, where the switch kept the false-alert budget in 98-100% of repeats (65% without
+                local data).
+              </li>
+            </ul>
+          </div>
+        ) : (
+          <div className="adapt-why">
+            <h3>
+              <Database size={15} /> Data
+            </h3>
+            <Choice
+              value={data}
+              onChange={(v) => {
+                setData(v as 'synthetic' | 'real');
+                setPatients(v === 'real' ? '2000' : '1000');
+                setOutcome(null);
+                setGuarantee(null);
+              }}
+              options={[
+                { value: 'real', label: 'Real MIMIC-III patients (this computer only)' },
+                { value: 'synthetic', label: 'Synthetic patients (as on the public site)' },
+              ]}
+              label="Data source"
+            />
+            {isReal && real && !real.available && (
+              <p className="form-error">
+                The real data has not been exported on this computer: run scripts/export_real_switch_data.py with the
+                research environment.
+              </p>
+            )}
+            {isReal && real?.available && (
+              <p className="form-help">
+                Real model scores and outcomes stay on this computer. The screen shows only aggregate numbers (counts,
+                rates, calibration groups); no patient rows.
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
+      {isReal ? (
+        realFiles && (
+          <section className="panel adapt-datasets">
+            <h2>The data: real MIMIC-III ICU patients</h2>
+            <div className="adapt-dataset-grid three">
+              <RealCard title={'Old system: ' + SYSTEM_LABEL[choice.trainedOn]} role="Validation patients of the system the model was trained on" f={file('old')} />
+              <RealCard title={'New system: ' + SYSTEM_LABEL[choice.newSystem]} role="Validation patients: the first local patients are drawn from these" f={file('local')} />
+              <RealCard title={'New system, later patients'} role="Test patients: only for checking the result" f={file('later')} />
+            </div>
+          </section>
+        )
+      ) : (
+        <section className="panel adapt-datasets">
+          <h2>The data: two synthetic record systems</h2>
+          <p className="muted">
+            Same kind of ICU patients and the same biology; the two systems differ the way the study found MIMIC's two
+            systems differ. Each dataset is generated in this browser (no real patient data).
+          </p>
+          {preview ? (
+            <div className="adapt-dataset-grid">
+              {preview.map((d) => (
+                <DatasetCard key={d.summary.system} d={d} onDownload={() => post({ kind: 'dataset', system: d.summary.system })} />
+              ))}
+            </div>
+          ) : (
+            <p className="muted">
+              <Loader2 size={14} className="spin" /> Generating…
+            </p>
+          )}
+          <div className="adapt-differences">
+            <h3>What differs, and what it does to a model trained on the other system</h3>
+            <ol>
+              <li>
+                <strong>Patient mix.</strong> MetaVision has more surgical (mostly cardiac) admissions:{' '}
+                {pct(SYSTEMS.metavision.surgical, 0)} vs {pct(SYSTEMS.carevue.surgical, 0)}. Their AKI risk is higher, and
+                the model's inputs do not show it, so a CareVue model under-predicts on MetaVision. (Study: the
+                CareVue → MetaVision under-prediction is a baseline-risk change.)
+              </li>
+              <li>
+                <strong>How lab values are recorded.</strong> CareVue records BUN about{' '}
+                {pct(SYSTEMS.carevue.bunScale - 1, 0)} higher for the same patient, so a MetaVision model reads CareVue
+                patients as sicker and over-predicts. (Study: the MetaVision → CareVue over-prediction comes from other lab
+                values.)
+              </li>
+              <li>
+                <strong>Charting rhythm.</strong> Creatinine every {SYSTEMS.carevue.creatinineEvery} h in CareVue,
+                every {SYSTEMS.metavision.creatinineEvery} h in MetaVision.
+              </li>
+            </ol>
+          </div>
+        </section>
+      )}
+
+      <section className="panel adapt-setup">
+        <div className="adapt-form wide">
           <label>
             <span>Switch</span>
-            <Choice value={scenario} onChange={setScenario} options={SCENARIOS} label="Record system switch" />
+            <Choice value={scenario} onChange={(v) => setScenario(v as Direction)} options={SCENARIOS} label="Record system switch" />
           </label>
           <label>
             <span>Unit false-alert budget (per patient-day)</span>
-            <Input
-              type="number"
-              min={0.05}
-              max={1}
-              step={0.01}
-              value={budgetText}
-              onChange={(e) => setBudgetText(e.target.value)}
-              aria-invalid={!budgetValid}
-            />
+            <Input type="number" min={0.05} max={1} step={0.01} value={budgetText} onChange={(e) => setBudgetText(e.target.value)} aria-invalid={!budgetValid} />
           </label>
           <label>
             <span>Local patients before adapting</span>
@@ -259,91 +403,91 @@ export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
               label="Local patients"
             />
           </label>
-          <label className="adapt-check">
-            <input type="checkbox" checked={autoApply} onChange={(e) => setAutoApply(e.target.checked)} />
-            <span>Apply to the ward automatically once certified</span>
-          </label>
           <div className="adapt-actions">
-            <Button disabled={running || !budgetValid} onClick={() => run()}>
+            <Button disabled={running || !budgetValid || (isReal && !real?.available)} onClick={() => run()}>
               {running ? <Loader2 size={16} className="spin" /> : <ArrowRight size={16} />}
               Switch to {SHORT[choice.newSystem]}
             </Button>
-            <label className={'adapt-upload' + (running || !budgetValid ? ' disabled' : '')}>
-              <Upload size={15} />
-              Adapt from our own CSV
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                disabled={running || !budgetValid}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (f) void upload(f);
-                }}
-              />
-            </label>
-            <Button variant="ghost" size="sm" onClick={() => post({ kind: 'example' })}>
-              <Download size={14} />
-              Example CSV
-            </Button>
+            {!isReal && (
+              <>
+                <label className={'adapt-upload' + (running || !budgetValid ? ' disabled' : '')}>
+                  <Upload size={15} />
+                  Adapt from a site file (CSV)
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    disabled={running || !budgetValid}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void upload(f);
+                    }}
+                  />
+                </label>
+                <Button variant="ghost" size="sm" onClick={() => post({ kind: 'example' })}>
+                  <Download size={14} />
+                  Example site file
+                </Button>
+              </>
+            )}
           </div>
           {!budgetValid && <p className="form-error">Enter a budget between 0.05 and 1 false alerts per patient-day.</p>}
+          {loadingReal && (
+            <p className="muted">
+              <Loader2 size={14} className="spin" /> Loading the real patients' risks from this computer…
+            </p>
+          )}
           {error && <p className="form-error">{error}</p>}
         </div>
       </section>
 
-      {siteActive && !o && (
-        <section className="panel adapt-current">
-          <CheckCircle2 size={18} />
-          <span>
-            The ward uses the setting adapted to <strong>{setting.site!.system}</strong> ({setting.site!.adaptedAt}):
-            threshold {pct(setting.threshold)}.
-          </span>
-          <Button variant="outline" size="sm" onClick={rollBackSiteSetting}>
-            <RotateCcw size={14} /> Roll back to policy v3
-          </Button>
-        </section>
-      )}
-
       {o && c && (
         <ol className="adapt-steps">
-          <Step n={1} state={status(0)} title={'Collect local patients on ' + o.system}>
+          <Step n={1} state={status(0)} title={'The model, trained on ' + o.trainedOn}>
+            <p>{o.model.text}</p>
+            {o.model.auroc !== undefined && (
+              <p>
+                On {o.trainedOn} patients it has not seen: AUROC (24 h) <strong>{o.model.auroc.toFixed(3)}</strong>,
+                actual / predicted AKI <strong>{o.model.oe!.toFixed(2)}</strong>, so its risks are accurate at home.
+              </p>
+            )}
+          </Step>
+          <Step n={2} state={status(1)} title={'Collect the first local patients on ' + o.system}>
             <div className="adapt-progress" aria-label="Local patients collected">
               <div style={{ width: (100 * collected) / c.local.patients + '%' }} />
             </div>
             <p>
               <strong>{num(collected)}</strong> / {num(c.local.patients)} patients monitored ·{' '}
-              {num(Math.round((c.local.patientHours * collected) / c.local.patients))} patient-hours of hourly risks.
-              {o.source === 'simulated' ? ' (Simulated patients; see the note below.)' : ' From the uploaded file.'}
+              {num(Math.round((c.local.patientHours * collected) / c.local.patients))} patient-hours of hourly risks from
+              the unchanged model.
             </p>
           </Step>
-          <Step n={2} state={status(1)} title="Label outcomes automatically">
+          <Step n={3} state={status(2)} title="Label outcomes automatically">
             <p>
-              For every monitored hour, "AKI within 24 h" and "within 12 h" come from the patient's own later
-              creatinine (KDIGO rule), so no chart review is needed: <strong>{num(c.local.akiEvents)}</strong> AKI events,{' '}
-              {num(c.local.labelledHours)} labelled hours (hours whose patient left the ICU before the horizon ended
-              are not labelled).
+              For every monitored hour, "AKI within 24 h" and "within 12 h" come from the patient's own later creatinine
+              (KDIGO rule), so no chart review is needed: <strong>{num(c.local.akiEvents)}</strong> AKI events,{' '}
+              {num(c.local.labelledHours)} labelled hours.
             </p>
           </Step>
-          <Step n={3} state={status(2)} title="Check the risks against what happened" warn={drift}>
+          <Step n={4} state={status(3)} title="Check the risks against what happened" warn={drift}>
             <p>
               Actual / predicted AKI within 24 h on the local patients: <strong>{c.oe.localBefore.toFixed(2)}</strong>
-              {o.oldSystemOE !== undefined && <> (on the old system: {o.oldSystemOE.toFixed(2)})</>}.{' '}
+              {o.oldSystemOE !== undefined && <> (on {o.trainedOn}: {o.oldSystemOE.toFixed(2)})</>}.{' '}
               {drift ? (
                 <span className="adapt-bad">
                   The risks have drifted: the model {c.oe.localBefore > 1 ? 'under' : 'over'}-predicts by about{' '}
                   {pct(Math.abs(c.oe.localBefore - 1), 0)}.
                 </span>
               ) : (
-                <span className="adapt-good">Within 10% of the actual rate.</span>
+                <span className="adapt-good">Within 5% of the actual rate.</span>
               )}
               {study && <small> MIMIC study, same move: {study.oe[0].toFixed(2)}.</small>}
             </p>
           </Step>
-          <Step n={4} state={status(3)} title="Step 1 · Recalibrate the risks">
+          <Step n={5} state={status(4)} title="Fix 1 · Recalibrate the risks">
             <div className="adapt-two">
               <div>
-                <p>Platt refit on the local patients (only two numbers per horizon):</p>
+                <p>Platt refit on the local patients (two numbers per horizon):</p>
                 <p className="adapt-formula">
                   24 h: {formula(c.localCalibration.c24)}
                   <br />
@@ -358,10 +502,10 @@ export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
               <CalibrationPlot before={c.bins.before} after={c.bins.after} />
             </div>
           </Step>
-          <Step n={5} state={status(4)} title="Step 2 · Certify the alert threshold">
+          <Step n={6} state={status(5)} title="Fix 2 · Certify the alert threshold for the budget">
             <p>
-              Thresholds are tested from strict to loose on the local patients. Each must show, with 95% confidence,
-              at most {budget.toFixed(2)} false alerts per patient-day; testing stops at the first failure.
+              Thresholds are tested from strict to loose on the local patients. Each must show, with 95% confidence, at
+              most {budget.toFixed(2)} false alerts per patient-day; testing stops at the first failure.
             </p>
             <TestTable tests={c.tests} />
             <p>
@@ -375,7 +519,7 @@ export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
               )}
             </p>
           </Step>
-          <Step n={6} state={status(5)} title={'Check on later patients of ' + o.system}>
+          <Step n={7} state={status(6)} title={'Check on later patients of ' + o.system}>
             <Comparison before={c.before} after={c.after} budget={budget} patients={c.checkPatients} />
             {study && (
               <p className="muted">
@@ -384,33 +528,28 @@ export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
               </p>
             )}
           </Step>
-          <Step n={7} state={status(6)} title="Apply to the ward">
-            {applied && siteActive ? (
-              <p>
-                <span className="adapt-good">Applied ({applied}).</span> The patient charts now show the recalibrated
-                risks and the new threshold line; the "Unit alert setting" panel lists the setting.
-              </p>
+          <Step n={8} state={status(7)} title={'New alert setting for ' + o.system}>
+            {c.threshold === null || !c.after ? (
+              <p>Nothing to deploy yet: collect more local patients and run again.</p>
             ) : (
-              <p>{c.threshold === null ? 'Nothing to apply.' : 'Ready; waiting for approval.'}</p>
+              <p>
+                Deploy: recalibrate the 24 h and 12 h risks with the two formulas above and warn at{' '}
+                <strong>{pct(c.threshold)}</strong>. On later patients this keeps{' '}
+                <strong>{c.after.falseAlertsPerPatientDay.toFixed(3)}</strong> false alerts per patient-day (budget{' '}
+                {budget.toFixed(2)}) and warns before <strong>{pct(c.after.detection)}</strong> of AKI events. Built from{' '}
+                {num(c.local.patients)} local patients in {o.source === 'real' ? 'seconds' : 'about a second'}, with no
+                retraining.
+              </p>
             )}
             <div className="adapt-actions">
-              {c.threshold !== null && !(applied && siteActive) && <Button onClick={() => apply(o)}>Approve and apply</Button>}
-              <Button variant="outline" onClick={onOpenWard}>
-                Open patient monitoring
-              </Button>
               {c.threshold !== null && (
                 <Button variant="outline" onClick={() => exportConfig(o)}>
                   <Download size={14} /> Site configuration (JSON)
                 </Button>
               )}
-              {o.source === 'simulated' && (
+              {o.source !== 'uploaded' && (
                 <Button variant="ghost" disabled={running} onClick={() => run(1 + Math.floor(Math.random() * 1e9))}>
                   Repeat with another local sample
-                </Button>
-              )}
-              {siteActive && (
-                <Button variant="ghost" onClick={rollBackSiteSetting}>
-                  <RotateCcw size={14} /> Roll back to policy v3
                 </Button>
               )}
             </div>
@@ -418,21 +557,22 @@ export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
         </ol>
       )}
 
-      {o?.input && shown === STEPS.length - 1 && !running && (
+      {o?.guarantee && shown === STEPS.length - 1 && !running && (
         <section className="panel adapt-guarantee">
           <h2>Does the budget really hold?</h2>
           <p className="muted">
-            The adaptation is repeated on {REPEATS} fresh samples of {num(o.input.localPatients)} local patients, and
-            each result is checked on 20,000 later patients of {o.system}. For comparison, the threshold is also
-            certified on the old system's patients only (no local data).
+            The adaptation is repeated on {REPEATS} fresh samples of {num(c!.local.patients)} local patients, and each
+            result is checked on{' '}
+            {o.source === 'real' ? 'the ' + num(c!.checkPatients) + ' later (test) patients' : '20,000 later patients'} of{' '}
+            {o.system}. For comparison, the threshold is also certified on {o.trainedOn} patients only (no local data).
           </p>
           {guarantee ? (
             <div className="adapt-bars">
-              <Bar label={'Threshold from ' + SHORT[o.input.trainedOn] + ' patients (no local data)'} value={guarantee.oldSystemThreshold} study={study?.heldOld} />
+              <Bar label={'Threshold from ' + o.trainedOn + ' patients (no local data)'} value={guarantee.oldSystemThreshold} study={study?.heldOld} />
               <Bar label={'Adapted on ' + o.system + ' patients'} value={guarantee.localAdaptation} study={study?.heldLocal} good />
               <p className="form-help">
-                Share of repeats within budget; the guarantee asks for at least 95%. MIMIC study values are in
-                grey (500 redraws of real calibration patients).
+                Share of repeats within budget; the guarantee asks for at least 95% (with {REPEATS} repeats this share
+                varies by about ±3 points).{study && ' MIMIC study values in grey (500 redraws of real calibration patients).'}
               </p>
             </div>
           ) : (
@@ -447,19 +587,79 @@ export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
       )}
 
       <section className="panel adapt-note">
-        <h3>What runs here, and what is simulated</h3>
+        <h3>What runs here</h3>
         <p>
-          The procedure is the project's own method, ported to run in the browser: Platt recalibration, then
-          Learn-then-Test certification with a patient-clustered test (src/aki_report/budget.py), on the alert rule of
-          policy v3 (24 h risk ≥ t and 12 h risk ≥ t / 2, 12 h cooldown). This public site cannot hold MIMIC
-          patients or the model weights, so the patients of each system are simulated: hourly risks whose drift after
-          a switch matches the study (actual / predicted 1.16 for CareVue → MetaVision, 0.86 for MetaVision →
-          CareVue). A site can run the same steps on its own patients with "Adapt from our own CSV"; the file stays in
-          this browser. Columns: patient_id, icu_hour, risk_24h, risk_12h, aki_onset_hour (empty without AKI),
-          icu_discharge_hour.
+          The procedure is the project's own method, ported to the browser: Platt recalibration, then Learn-then-Test
+          certification with a patient-clustered test (src/aki_report/budget.py), on the alert rule of policy v3 (24 h
+          risk ≥ t and 12 h risk ≥ t / 2, 12 h cooldown). On the real MIMIC-III data this port reproduces the study's
+          numbers exactly (for example 0.190 false alerts per patient-day and 67.4% of AKI events warned for policy v3
+          after the CareVue → MetaVision move).
+          {!isReal &&
+            ' A site can run the same steps on its own risks with "Adapt from a site file"; the file stays in this browser. Columns: patient_id, icu_hour, risk_24h, risk_12h, aki_onset_hour (empty without AKI), icu_discharge_hour; optional label_24h and label_12h.'}
         </p>
       </section>
     </div>
+  );
+}
+
+function DatasetCard({ d, onDownload }: { d: { summary: DatasetSummary; sample: SampleRow[] }; onDownload: () => void }) {
+  const s = d.summary;
+  return (
+    <article className={'adapt-dataset ' + s.system}>
+      <h3>{SYSTEM_LABEL[s.system]}</h3>
+      <dl>
+        <div><dt>Patients</dt><dd>{num(s.patients)}</dd></div>
+        <div><dt>Patient-hours</dt><dd>{num(s.patientHours)}</dd></div>
+        <div><dt>Develop AKI while monitored</dt><dd>{pct(s.akiPatients / s.patients)}</dd></div>
+        <div><dt>Surgical admissions</dt><dd>{pct(s.surgicalShare, 0)}</dd></div>
+        <div><dt>Creatinine charted</dt><dd>every {s.creatinineEvery} h</dd></div>
+        <div><dt>Median BUN as recorded</dt><dd>{s.medians.bun.toFixed(1)} mg/dL</dd></div>
+      </dl>
+      <table className="adapt-table adapt-sample">
+        <thead>
+          <tr>
+            <th>Patient</th>
+            <th>ICU h</th>
+            <th>Creat.</th>
+            <th>Δ 24 h</th>
+            <th>Urine</th>
+            <th>BUN</th>
+            <th>AKI ≤ 24 h</th>
+          </tr>
+        </thead>
+        <tbody>
+          {d.sample.map((r) => (
+            <tr key={r.patient + r.hour}>
+              <td>{r.patient}</td>
+              <td>{r.hour}</td>
+              <td>{r.creatinine.toFixed(2)}</td>
+              <td>{(r.creatinineChange >= 0 ? '+' : '') + r.creatinineChange.toFixed(2)}</td>
+              <td>{r.urineOutput.toFixed(2)}</td>
+              <td>{r.bun.toFixed(0)}</td>
+              <td>{r.aki24 === 1 ? 'yes' : r.aki24 === 0 ? 'no' : '–'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <Button variant="ghost" size="sm" onClick={onDownload}>
+        <Download size={14} /> Download all {num(s.patients)} patients (CSV)
+      </Button>
+    </article>
+  );
+}
+
+function RealCard({ title, role, f }: { title: string; role: string; f?: { patients: number; rows: number; observed_over_expected_24h: number } }) {
+  return (
+    <article className="adapt-dataset">
+      <h3>{title}</h3>
+      <p className="muted">{role}</p>
+      {f && (
+        <dl>
+          <div><dt>Patients</dt><dd>{num(f.patients)}</dd></div>
+          <div><dt>Patient-hours</dt><dd>{num(f.rows)}</dd></div>
+        </dl>
+      )}
+    </article>
   );
 }
 
@@ -600,8 +800,8 @@ function CalibrationPlot({ before, after }: { before: { predicted: number; obser
         {after.map((p, i) => <circle key={'a' + i} cx={x(p.predicted)} cy={y(p.observed)} r={2.6} className="after" />)}
       </svg>
       <figcaption>
-        Predicted (x) vs actual (y) 24 h AKI rate, later patients: <span className="before">before</span> and{' '}
-        <span className="after">after</span> recalibration; on the diagonal = accurate.
+        Predicted (x) vs actual (y) 24 h AKI rate, later patients in ten equal groups: <span className="before">before</span>{' '}
+        and <span className="after">after</span> recalibration; on the diagonal = accurate.
       </figcaption>
     </figure>
   );

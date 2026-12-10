@@ -11,7 +11,7 @@ const vercelConfig: Plugin = {
   name: 'vercel-config',
   // Replace only the build output; keep the Vercel CLI link (.vercel/, .gitignore) of the deploy folder.
   buildStart() {
-    for (const name of ['assets', 'static-demo', 'index.html', 'favicon.svg', 'vercel.json'])
+    for (const name of ['assets', 'static-demo', 'model', 'video', 'index.html', 'favicon.svg', 'vercel.json'])
       rmSync(STATIC_OUT + name, { recursive: true, force: true });
   },
   generateBundle() {

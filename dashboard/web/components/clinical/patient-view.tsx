@@ -15,7 +15,7 @@ import { Slider } from '@/components/ui/slider';
 import { Choice } from './choice';
 import { ClinicalChart } from './chart';
 import { useAlertSetting } from './alert-budget-panel';
-import { displayedRisk, horizonHours, withAlertSetting } from '@/lib/alert-budget';
+import { withAlertSetting } from '@/lib/alert-budget';
 import {
   api,
   history,
@@ -58,6 +58,8 @@ function remember(key: string, value: ViewData) {
     count -= old.observations.length + old.predictions.length;
   }
 }
+const pctText = (v: number) => (v * 100).toFixed(1) + '%';
+
 export function Avatar({
   patient,
   large = false,
@@ -311,12 +313,24 @@ export function PatientView({
   const trajectory = current?.trajectories.find(
     (t) => t.metric + '|' + t.unit === metricKey,
   );
-  // A site setting (adapted to a new record system) shows recalibrated 24 h and 12 h risks.
-  const riskPoints = predictions.map((p) => ({
-    t: +new Date(p.origin_time),
-    v: displayedRisk(p.risk, horizonHours(p), setting),
-    confidence: p.data_confidence,
-  }));
+  // Colour each point by the full warning rule, not by the 24 h line alone: policy v3 also needs the 12 h risk at
+  // the same hour to reach half the threshold, which this chart does not plot.
+  const riskPoints = predictions.map((p) => {
+    const q = withAlertSetting(p, setting);
+    const rule = q.threshold?.locked ? q.threshold : null;
+    const confirm = rule?.confirmation;
+    const above = !!rule && q.risk >= rule.value;
+    return {
+      t: +new Date(p.origin_time),
+      v: q.risk,
+      confidence: p.data_confidence,
+      state: !rule ? undefined : above && (!confirm || confirm.risk >= confirm.value) ? ('warn' as const) : above ? ('unconfirmed' as const) : ('low' as const),
+      note: confirm ? confirm.horizon_h + ' h risk ' + pctText(confirm.risk) + ' (needs ≥ ' + pctText(confirm.value) + ')' : undefined,
+    };
+  });
+  const confirm = current?.threshold?.locked ? current.threshold.confirmation : undefined;
+  const unconfirmed =
+    status === 'Below threshold' && !!current?.threshold && !!confirm && current.risk >= current.threshold.value && confirm.risk < confirm.value;
   const content = (
     <>
       <div className="patient-identity">
@@ -341,6 +355,12 @@ export function PatientView({
                 ? 'Loading'
                 : status + (updating ? ' · updating' : '')}
           </span>
+          {unconfirmed && (
+            <small className="status-reason">
+              24 h risk {pctText(current!.risk)} is over {pctText(current!.threshold!.value)}, but the {confirm!.horizon_h} h
+              risk {pctText(confirm!.risk)} is under {pctText(confirm!.value)}, so no warning (both are needed).
+            </small>
+          )}
           {patient.note && <p className="patient-note">{patient.note}</p>}
           {detail && <small>ICU admission: {fmt(patient.icu_admitted_at)}</small>}
         </div>

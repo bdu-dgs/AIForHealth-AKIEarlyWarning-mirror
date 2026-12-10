@@ -65,3 +65,7 @@ artifacts/reports/*
 !artifacts/reports/alert_budget_v2_dev/
 !artifacts/reports/feature_ablation_v1/
 !artifacts/reports/shift_drivers_v1/
+
+# Locked model exported for the public demo (scripts/export_web_model.py): deployed with the static site, not committed
+dashboard/web/public/model/
+demo-static/model/

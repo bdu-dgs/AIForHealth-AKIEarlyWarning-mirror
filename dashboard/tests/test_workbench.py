@@ -297,3 +297,14 @@ def test_demo_advance_requires_playback_and_model_heartbeat_sets_status(tmp_path
         beat = {'status': 'ready', 'model_id': 'm', 'model_version': 'v', 'policy_version': 'p'}
         assert client.post('/api/model/heartbeat', json=beat).json()['model_status'] == 'running'
         assert client.get('/api/health').json()['model']['policy_version'] == 'p'
+
+
+def test_real_switch_routes_serve_only_the_six_export_files(tmp_path):
+    with TestClient(create_app(data_root=tmp_path, watch=False)) as client:
+        status = client.get('/api/system-switch/real').json()
+        assert set(status) <= {'available', 'files'}
+        for info in status.get('files', {}).values():  # aggregate fields only, no paths or hashes
+            assert set(info) <= {'patients', 'rows', 'observed_over_expected_24h', 'record_system', 'model_trained_on', 'split'}
+        assert client.get('/api/system-switch/real/xx-yy/local').status_code == 422
+        assert client.get('/api/system-switch/real/cv-mv/manifest').status_code == 422
+        assert client.get('/api/system-switch/real/cv-mv/..%2Fmanifest').status_code in (404, 422)

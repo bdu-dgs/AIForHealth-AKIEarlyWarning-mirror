@@ -6,15 +6,15 @@ import {
   adaptCsv,
   certify,
   exampleCsv,
+  fitLogistic,
   fitPlatt,
   originalScale,
   parseLocalCsv,
   pValue,
   recalibrate,
+  trainStandIn,
   type Counts,
 } from '../lib/site-adaptation.ts';
-import { ALERT_SETTINGS, displayedRisk, withAlertSetting, type AlertSetting } from '../lib/alert-budget.ts';
-import type { Prediction } from '../lib/api.ts';
 
 // Reference values computed with the Python study code (src/aki_report/budget.py p_value / ltt_single, and sklearn
 // LogisticRegression(penalty=None)) on the same inputs.
@@ -63,16 +63,29 @@ test('Platt refit matches an unpenalised logistic regression', () => {
   assert.ok(Math.abs(recalibrate(originalScale(0.22, k), k) - 0.22) < 1e-12);
 });
 
-test('after a switch the adaptation restores calibration and keeps the budget on later patients', () => {
-  for (const [trainedOn, newSystem] of [['carevue', 'metavision'], ['metavision', 'carevue']] as const) {
-    const r = adapt({ trainedOn, newSystem, budget: 0.25, localPatients: 1000 });
-    assert.ok(Math.abs(r.oe.laterBefore - 1) > 0.1, 'risks drift after the switch');
+test('the multivariable logistic fit reduces to the Platt fit with one input', () => {
+  const x = [-3, -2.5, -2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2, -2.2, -1.1, 0.3];
+  const y = [0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 1, 1];
+  const [a, b] = fitLogistic([x], y);
+  assert.ok(Math.abs(a - 0.7287879195711524) < 1e-6 && Math.abs(b - 1.1514182753908706) < 1e-6);
+});
+
+test('the stand-in model is calibrated on its own system and drifts on the other, in the study directions', () => {
+  for (const s of ['carevue', 'metavision'] as const) {
+    const m = trainStandIn(s);
+    assert.ok(Math.abs(m.oe - 1) < 0.05, s + ' own-system calibration');
+    assert.ok(m.auroc24 > 0.75 && m.auroc24 < 0.85, 'discrimination in the MIMIC range');
+  }
+  const cvToMv = adapt({ trainedOn: 'carevue', newSystem: 'metavision', budget: 0.25, localPatients: 1000 });
+  const mvToCv = adapt({ trainedOn: 'metavision', newSystem: 'carevue', budget: 0.25, localPatients: 1000 });
+  assert.ok(cvToMv.oe.laterBefore > 1.1, 'CareVue model under-predicts MetaVision patients');
+  assert.ok(mvToCv.oe.laterBefore < 0.9, 'MetaVision model over-predicts CareVue patients');
+  for (const r of [cvToMv, mvToCv]) {
     assert.ok(Math.abs(r.oe.laterAfter - 1) < 0.05, 'recalibration brings actual / predicted back near 1');
     assert.ok(r.threshold !== null && r.after !== null);
     assert.ok(r.after.falseAlertsPerPatientDay <= 0.25);
   }
-  const over = adapt({ trainedOn: 'metavision', newSystem: 'carevue', budget: 0.25, localPatients: 1000 });
-  assert.ok(over.before.falseAlertsPerPatientDay > 0.25, 'policy v3 unchanged exceeds the budget when risks run high');
+  assert.ok(mvToCv.before.falseAlertsPerPatientDay > 0.25, 'policy v3 unchanged exceeds the budget when risks run high');
 });
 
 test('a site CSV round-trips and adapts', () => {
@@ -83,38 +96,9 @@ test('a site CSV round-trips and adapts', () => {
   assert.throws(() => parseLocalCsv('patient_id,icu_hour\nA,1\n'), /Missing column/);
 });
 
-test('a site setting recalibrates displayed 24 h and 12 h risks and replaces the threshold', () => {
-  const site: AlertSetting = {
-    ...ALERT_SETTINGS[0],
-    id: 'site',
-    budget: 0.25,
-    threshold: 0.22,
-    site: {
-      system: 'MetaVision',
-      trainedOn: 'CareVue',
-      adaptedAt: 'now',
-      localPatients: 1000,
-      c24: { a: 0.3, b: 1 },
-      c12: { a: 0.2, b: 1 },
-      source: 'simulated',
-    },
-  };
-  const p = {
-    risk: 0.2,
-    origin_time: '2020-01-01T00:00:00Z',
-    horizon_end: '2020-01-02T00:00:00Z',
-    threshold: {
-      value: 0.21,
-      comparison: '>=',
-      locked: true,
-      policy_version: 'validation-policy-v3',
-      confirmation: { horizon_h: 12, value: 0.105, risk: 0.1 },
-    },
-  } as Prediction;
-  const q = withAlertSetting(p, site);
-  assert.ok(Math.abs(q.risk - recalibrate(0.2, site.site!.c24)) < 1e-12);
-  assert.equal(q.threshold!.value, 0.22);
-  assert.ok(Math.abs(q.threshold!.confirmation!.value - 0.11) < 1e-12);
-  assert.ok(Math.abs(q.threshold!.confirmation!.risk - recalibrate(0.1, site.site!.c12)) < 1e-12);
-  assert.equal(displayedRisk(0.2, 6, site), 0.2, 'horizons the rule does not read stay unchanged');
+test('label columns in a site CSV take precedence over labels derived from onset and discharge', () => {
+  const head = 'patient_id,icu_hour,risk_24h,risk_12h,aki_onset_hour,icu_discharge_hour,label_24h,label_12h';
+  const rows = Array.from({ length: 100 }, (_, i) => `P${i},1,0.1,0.05,,100,${i % 2 ? -1 : 0},0`);
+  const c = parseLocalCsv([head, ...rows].join('\n'));
+  assert.deepEqual(Array.from(c.label24.slice(0, 4)), [0, -1, 0, -1], 'derivation alone would give 0 for every row');
 });

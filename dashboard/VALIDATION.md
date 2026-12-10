@@ -157,3 +157,29 @@ Environment: Windows x64, Python 3.13.5, NumPy 2.1.3, pandas 2.2.3, and Node.js 
 - `tests/site-adaptation.test.ts` (6 tests): p-value, fixed-sequence certification and Platt refit equal the Python reference values (`budget.p_value`, `budget.ltt_single`, unpenalised logistic regression) to 1e-6; after both moves the adaptation brings actual / predicted within 0.05 of 1 and keeps the budget on 10,000 later patients, while policy v3 unchanged exceeds it after MetaVision -> CareVue; the CSV format round-trips; the site setting recalibrates displayed risks and thresholds. `test`: 18 of 18 passed; `tsc --noEmit` passed; static build passed.
 - Checked in headless Chrome (DevTools protocol): both moves run to the end with the guarantee panel (MetaVision -> CareVue: budget held in 23% of 40 repeats with the old-system threshold vs 98% adapted; study 64.6% vs 97.6%); after "Open patient monitoring" the four patients show the 22% threshold line, recalibrated risks and the active site setting; the CSV upload path adapts the example file.
 - Not tested: phones and narrow windows beyond the CSS breakpoints; browsers other than Chrome.
+
+## Switch record system rebuilt; warning colours — 2026-12-10
+
+- Risk chart: points are coloured by the full policy-v3 rule (24 h >= t and 12 h >= t / 2) instead of by the 24 h line
+  alone, and the status label explains a "Below threshold" whose 24 h risk is over the line. Cause of the reported
+  mismatch: the chart drew only the 24 h risk, so Demo C at ICU hour 30 (24 h 25.8%, 12 h 8.9% < 10.5%) looked over
+  the line without a warning. Checked in headless Chrome at hour 30 (Demo C amber with the reason, Demo B red).
+- The apply-to-ward site setting was removed (the ward keeps the locked model; `lib/alert-budget.ts` and the alert
+  panel are back to their 2026-12-02 versions).
+- `/system`: two synthetic record systems with visible inputs and a stand-in logistic model trained in the browser
+  replace the one-parameter simulation; the drift follows from the dataset differences. Default seed: local drift
+  typical of the population (0.82 vs 0.82 and 1.16 vs 1.16). With 120 repeats, 1,000 local patients keep the 0.25
+  budget in 94-97% of samples (2,000: 97-98%); old-system thresholds 57% (MetaVision -> CareVue).
+- Real data (local website only): `scripts/export_real_switch_data.py` writes the system-shift-v1 risks and study
+  labels of validation and test patients (ids replaced) to `artifacts/system_switch/` (git-ignored; manifest O/E 1.156
+  and 0.858 on test patients, as in the report). The browser engine reproduces the study on these files: policy v3
+  after CareVue -> MetaVision 0.18996 false alerts per patient-day and 67.42% detection; after MetaVision -> CareVue
+  0.25777 and 67.02%; recalibrated on all target validation patients at 21%: 0.2242 / 71.21% and 0.2367 / 64.88%
+  (system_recalibration_v1: identical). Real local samples of 1,000 meet the budget in 18 of 20 draws after
+  MetaVision -> CareVue (the default draw gives 0.256), samples of 2,000 in 19 of 20, so the real-data default is
+  2,000. API routes `/api/system-switch/real[/{cv-mv|mv-cv}/{local|later|old}]` (localhost only, fixed names).
+- Tests: web 19 of 19 (`tests/site-adaptation.test.ts` 7: Python reference values, stand-in model calibration and
+  drift directions, CSV round trip, CSV label columns); dashboard 38 of 38 (new: real-switch routes). `tsc --noEmit`,
+  local and static builds passed. Both pages run to the end in headless Chrome (local real data, both directions;
+  static synthetic data).
+- Not tested: the video panel with a real video file (the placeholder path was checked); phones.

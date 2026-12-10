@@ -6,7 +6,11 @@ export type Point = {
   v: number;
   confidence?: number | null;
   label?: string;
+  /** Risk points: 'warn' = the full warning rule holds, 'unconfirmed' = over the line but the 12 h check fails. */
+  state?: 'warn' | 'unconfirmed' | 'low';
+  note?: string;
 };
+const STATE_COLOUR = { warn: '#cf424d', unconfirmed: '#bd8631', low: '#239478' };
 // Preserve first/last/min/max in each display bucket; never average away spikes.
 function reduce(points: Point[], buckets = 300) {
   if (points.length <= buckets * 4) return points;
@@ -180,8 +184,8 @@ export function ClinicalChart({
                 y1={y(data[i].v)}
                 x2={x(p.t)}
                 y2={y(p.v)}
-                stroke={'url(#' + id + ')'}
-                strokeWidth="3"
+                stroke={p.state ? '#a9bcc4' : 'url(#' + id + ')'}
+                strokeWidth={p.state ? 2 : 3}
                 opacity={0.55 + 0.45 * (p.confidence ?? 0.3)}
               />
             ))}
@@ -190,8 +194,8 @@ export function ClinicalChart({
                 key={i}
                 cx={x(p.t)}
                 cy={y(p.v)}
-                r={3 + (p.confidence ?? 0) * 1.5}
-                fill={'url(#' + id + ')'}
+                r={(p.state === 'warn' ? 4 : 3) + (p.confidence ?? 0) * 1.5}
+                fill={p.state ? STATE_COLOUR[p.state] : 'url(#' + id + ')'}
                 stroke="white"
                 opacity={0.55 + 0.45 * (p.confidence ?? 0.3)}
               />
@@ -227,13 +231,22 @@ export function ClinicalChart({
             onMouseEnter={() => setHover(p)}
             onMouseLeave={() => setHover(null)}
           >
-            <title>{(p.label ?? fmt(p.t)) + ' · ' + value(p.v)}</title>
+            <title>{(p.label ?? fmt(p.t)) + ' · ' + value(p.v) + (p.note ? ' · ' + p.note : '')}</title>
           </circle>
         ))}
       </svg>
       <div className="chart-caption">
         {hover ? (
-          (hover.label ?? fmt(hover.t)) + ' · ' + value(hover.v)
+          (hover.label ?? fmt(hover.t)) + ' · ' + value(hover.v) + (hover.note ? ' · ' + hover.note : '') +
+          (hover.state === 'warn' ? ' · AKI warning' : hover.state === 'unconfirmed' ? ' · no warning (12 h check not met)' : '')
+        ) : data.some((p) => p.state) ? (
+          <>
+            <span className="legend-dot" style={{ background: STATE_COLOUR.warn }} /> AKI warning (24 h and 12 h checks met)
+            {'\u00a0\u00a0'}
+            <span className="legend-dot" style={{ background: STATE_COLOUR.unconfirmed }} /> 24 h over the line, 12 h check not met
+            {'\u00a0\u00a0'}
+            <span className="legend-dot" style={{ background: STATE_COLOUR.low }} /> below
+          </>
         ) : (
           <>
             <span className="legend-dot" />

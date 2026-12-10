@@ -275,6 +275,26 @@ def create_app(data_root=None, watch=True, dataset_root=None, demo_batch=None, d
                 await asyncio.sleep(0.5)
         return StreamingResponse(stream(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
 
+    # Real record-system switch data (scripts/export_real_switch_data.py): MIMIC-derived hourly risks and labels that
+    # stay on this computer. The page's worker runs the adaptation in the browser and shows aggregate numbers only.
+    switch_root = BASE / 'artifacts' / 'system_switch'
+
+    @app.get('/api/system-switch/real')
+    def real_switch_status():
+        manifest = switch_root / 'manifest.json'
+        if not manifest.exists():
+            return {'available': False}
+        files = json.loads(manifest.read_text(encoding='utf-8'))['files']
+        keep = ('patients', 'rows', 'observed_over_expected_24h', 'record_system', 'model_trained_on', 'split')
+        return {'available': True, 'files': {name: {k: v[k] for k in keep if k in v} for name, v in files.items()}}
+
+    @app.get('/api/system-switch/real/{direction}/{part}')
+    def real_switch_file(direction: Literal['cv-mv', 'mv-cv'], part: Literal['local', 'later', 'old']):
+        path = switch_root / f'{direction}_{part}.csv'
+        if not path.exists():
+            raise HTTPException(404, 'Real switch data has not been exported on this computer')
+        return FileResponse(path, media_type='text/csv')
+
     web = BASE / 'dashboard/web/dist'
     if (web / 'assets').exists():
         app.mount('/assets', StaticFiles(directory=web / 'assets'), name='assets')

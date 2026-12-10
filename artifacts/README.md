@@ -49,5 +49,6 @@ For an existing matching run, restore its authorized local `lightgbm__no_dc` mod
 | `reports/system_recalibration_v1/` | `scripts/run_recalibration.py` | Prespec record, recalibration metrics, sample-size repeats and summary (committed) | No |
 | `reports/fairness_structured_v1/` | `scripts/run_fairness.py` | Prespec record, metrics by insurance and ethnicity, differences from reference groups (committed) | No |
 | `reports/eda_v1/` | `scripts/run_eda.py` | Cohort table, flow, onset timing, prevalence, measurement process, missingness, creatinine trajectory (training split; committed; cells under 10 removed) | No |
+| `system_switch/` | `scripts/export_real_switch_data.py` | Hourly 24 h / 12 h risks of the single-system models on the other system's validation and test patients, with study labels (ids replaced), for the local website's "Switch record system" page | Yes |
 | `reports/figures/` | `scripts/make_report_figures.py` | All report figures as PDF and 300 dpi PNG (committed) | No |
 | `reports/dry_run_validation/` | `scripts/evaluate_test.py --split validation` | Dry run of the test code on validation | No |

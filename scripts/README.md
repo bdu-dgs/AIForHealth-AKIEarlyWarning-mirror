@@ -26,4 +26,5 @@ them as the `scripts` package. They are grouped below by the step of the project
 | | `make_synthetic_demo_patients.py` | Build the four synthetic demo patients (used by `Start-AKI-Demo.cmd`) |
 | | `make_demo_upload.py` | Create a "new lab result" file for a live upload during the demo |
 | | `export_static_demo.py`, `serve_static_demo.py` | Record the demo for the static site; serve `demo-static/` offline |
+| | `export_real_switch_data.py` | Real record-system switch files for the local website (`artifacts/system_switch/`, patient-level, local only) |
 | | `setup-windows.ps1`, `ensure-node.ps1` | Called by `Setup-AKI.cmd`: Python environment, Node.js, frontend build |

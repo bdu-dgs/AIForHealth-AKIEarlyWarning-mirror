@@ -12,9 +12,11 @@
  * the 12 h risk >= t / 2, at most one alert per 12 h (cooldown); an alert is false when its eligible 24 h label is
  * negative, true when AKI begins within the next 24 h.
  *
- * The public demo cannot hold MIMIC patients, so the patients of each record system are simulated (simulate()):
- * the same patients' biology, with the new system's charting shifting the model's raw scores. tests/site-adaptation
- * .test.ts checks the port against values computed with the Python study code.
+ * The public demo cannot hold MIMIC patients or the model, so each record system gets its own synthetic patients
+ * (generate()) and a small stand-in model is trained in the browser on the old system (trainStandIn()); the drift after
+ * a switch comes from how the two synthetic datasets differ. The local website runs the same steps on real MIMIC-III
+ * patients scored by the real model (adaptReal(), files from scripts/export_real_switch_data.py).
+ * tests/site-adaptation.test.ts checks the port against values computed with the Python study code.
  */
 
 export const GRID: number[] = Array.from({ length: 117 }, (_, j) => Math.round((0.02 + 0.005 * j) * 1000) / 1000);
@@ -64,76 +66,260 @@ function gauss(u: () => number) {
   return Math.sqrt(-2 * Math.log(1 - u())) * Math.cos(2 * Math.PI * u());
 }
 
+// ------------------------------------------------------------------------------------------------ synthetic systems
 /**
- * Raw model scores (logits) of the same patient as recorded by each system. The model was trained where its scores
- * are calibrated (`source`); on the other system the charting differences move the scores: CareVue's model reads
- * MetaVision patients too low (more AKI than predicted), MetaVision's model reads CareVue patients too high.
+ * Two synthetic record systems for the public demo (no MIMIC data). Patients share one biology; what differs is what
+ * the study found differs between MIMIC-III's two ICU systems (docs/FINAL-ANALYSES.md 2.4.1): the patient mix, which
+ * moves the baseline AKI risk without the model's inputs showing it (CareVue -> MetaVision under-prediction), and how
+ * lab values are recorded (MetaVision -> CareVue over-prediction). Charting frequency also differs.
  */
-export const SHIFT: Record<string, { a: number; b: number }> = {
-  same: { a: 0, b: 1 },
-  'carevue>metavision': { a: -0.25, b: 1 },
-  'metavision>carevue': { a: 0.17, b: 1 },
+export type SystemProfile = {
+  surgical: number; // share of surgical (mostly cardiac) admissions: higher AKI risk, not a model input
+  creatinineEvery: number; // hours between creatinine draws
+  bunScale: number; // recorded BUN relative to the same patient's value in the other system
+  stayMedian: number; // median ICU stay, hours
 };
-/** Generator settings (chosen so that policy v3 behaves on the simulated patients roughly as on MIMIC test). */
-export const SIM = { aki: -1.8, akiZ: 1.15, base: -2.45, z: 1, ramp: 1, rampH: 27, noise: 0.8, phi: 0.88 };
+export const SYSTEMS: Record<SystemId, SystemProfile> = {
+  carevue: { surgical: 0.3, creatinineEvery: 12, bunScale: 1.08, stayMedian: 54 },
+  metavision: { surgical: 0.44, creatinineEvery: 8, bunScale: 1, stayMedian: 48 },
+};
+/** Shared biology (chosen so the stand-in model and policy v3 behave on the synthetic patients roughly as on MIMIC). */
+export const BIOLOGY = {
+  aki: -1.9, akiSeverity: 1.1, akiSurgical: 0.35, rampHours: 27, phi: 0.88,
+  creatinineSeverity: 0.1, creatinineRamp: 0.15, bunSeverity: 0.4, bunRamp: 0.15,
+  urineSeverity: 0.15, urineRamp: 0.35, urineNoise: 0.45, rampSpread: 0.8,
+};
 
-/** Simulated patients of `system` scored by a model trained on `trainedOn`, as raw logits in r24/r12. */
-export function simulate(n: number, seed: number, trainedOn: SystemId, system: SystemId, prefix = 'SIM'): Cohort {
+/** The four inputs the stand-in model reads, as charted at each hour. */
+export const INPUTS = [
+  { key: 'creatinine', label: 'Creatinine', unit: 'mg/dL' },
+  { key: 'creatinineChange', label: 'Creatinine change, 24 h', unit: 'mg/dL' },
+  { key: 'urineOutput', label: 'Urine output', unit: 'mL/kg/h' },
+  { key: 'bun', label: 'BUN', unit: 'mg/dL' },
+] as const;
+export type InputKey = (typeof INPUTS)[number]['key'];
+export type SyntheticData = Cohort & { inputs: Record<InputKey, Float64Array>; surgical: Uint8Array; system: SystemId };
+
+/** Synthetic patients of one record system (hourly rows, ICU hours 1-72 before any AKI onset). */
+export function generate(n: number, seed: number, system: SystemId, prefix = 'P'): SyntheticData {
+  const S = SYSTEMS[system];
+  const B = BIOLOGY;
   const u = rng(seed);
-  const shift = SHIFT[trainedOn === system ? 'same' : trainedOn + '>' + system];
   const ids: string[] = [];
   const start = new Int32Array(n + 1);
-  const hour: number[] = [];
-  const r24: number[] = [];
-  const r12: number[] = [];
-  const label24: number[] = [];
-  const label12: number[] = [];
-  const toOnset: number[] = [];
-  const onsets = new Float64Array(n);
-  const ends = new Float64Array(n);
+  const hour: number[] = [], label24: number[] = [], label12: number[] = [], toOnset: number[] = [];
+  const cr: number[] = [], dcr: number[] = [], uo: number[] = [], bun: number[] = [];
+  const onsets = new Float64Array(n), ends = new Float64Array(n), surgical = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     ids.push(prefix + '-' + String(i + 1).padStart(5, '0'));
     start[i] = hour.length;
-    const z = gauss(u);
-    const end = Math.min(240, Math.max(8, Math.round(Math.exp(Math.log(52) + 0.65 * gauss(u)))));
-    const onset = u() < sigmoid(SIM.aki + SIM.akiZ * z) ? 2 + u() * (Math.min(end, 90) - 2) : NaN;
+    const z = gauss(u); // severity
+    surgical[i] = u() < S.surgical ? 1 : 0;
+    const end = Math.min(240, Math.max(8, Math.round(Math.exp(Math.log(S.stayMedian) + 0.65 * gauss(u)))));
+    const onset = u() < sigmoid(B.aki + B.akiSeverity * z + B.akiSurgical * surgical[i]) ? 2 + u() * (Math.min(end, 90) - 2) : NaN;
     onsets[i] = onset;
     ends[i] = end;
+    const baseCr = Math.exp(Math.log(0.9) + 0.25 * gauss(u) + B.creatinineSeverity * z);
+    const baseBun = Math.log(16) + B.bunSeverity * z + 0.2 * gauss(u);
+    const amp = Math.exp(B.rampSpread * gauss(u) - (B.rampSpread * B.rampSpread) / 2); // how visible AKI is beforehand
     const last = Math.min(MONITOR_LAST_H, end - 1, Number.isNaN(onset) ? Infinity : Math.ceil(onset) - 1);
-    let e = SIM.noise * gauss(u);
+    const offset = Math.floor(u() * S.creatinineEvery);
+    let e = 0.8 * gauss(u), crNow = NaN, bunNow = NaN, uoAvg = NaN;
+    const history: number[] = [];
     for (let h = 1; h <= last; h++) {
-      e = SIM.phi * e + Math.sqrt(1 - SIM.phi * SIM.phi) * SIM.noise * gauss(u);
+      e = B.phi * e + Math.sqrt(1 - B.phi * B.phi) * 0.8 * gauss(u);
       const ahead = onset - h;
-      const ramp = ahead > 0 && ahead < SIM.rampH ? 1 - ahead / SIM.rampH : 0;
-      const x24 = SIM.base + SIM.z * z + SIM.ramp * ramp + e;
-      const x12 = x24 - 0.85 + 0.55 * ramp + 0.25 * gauss(u);
+      const ramp = amp * (ahead > 0 && ahead < B.rampHours ? 1 - ahead / B.rampHours : 0);
+      if (h === 1 || (h - offset) % S.creatinineEvery === 0) {
+        crNow = baseCr * Math.exp(B.creatinineRamp * ramp + 0.05 * e) * (1 + 0.03 * gauss(u));
+        bunNow = Math.exp(baseBun + B.bunRamp * ramp + 0.1 * e + 0.05 * gauss(u)) * S.bunScale;
+      }
+      history.push(crNow);
+      const uoNow = Math.exp(Math.log(0.9) - B.urineSeverity * z - B.urineRamp * ramp - 0.25 * e + B.urineNoise * gauss(u));
+      uoAvg = Number.isNaN(uoAvg) ? uoNow : 0.8 * uoAvg + 0.2 * uoNow;
       hour.push(h);
-      r24.push(shift.a + shift.b * x24);
-      r12.push(shift.a + shift.b * x12);
+      cr.push(crNow);
+      dcr.push(crNow - history[Math.max(0, history.length - 25)]);
+      uo.push(uoAvg);
+      bun.push(bunNow);
       toOnset.push(Number.isNaN(onset) ? NaN : ahead);
       label24.push(ahead > 0 && ahead <= 24 ? 1 : end >= h + 24 ? 0 : -1);
       label12.push(ahead > 0 && ahead <= 12 ? 1 : end >= h + 12 ? 0 : -1);
     }
   }
   start[n] = hour.length;
+  const f = (a: number[]) => Float64Array.from(a);
   return {
-    ids,
-    start,
-    hour: Float64Array.from(hour),
-    r24: Float64Array.from(r24),
-    r12: Float64Array.from(r12),
-    label24: Int8Array.from(label24),
-    label12: Int8Array.from(label12),
-    toOnset: Float64Array.from(toOnset),
-    onset: onsets,
-    end: ends,
+    ids, start, hour: f(hour), r24: new Float64Array(hour.length), r12: new Float64Array(hour.length),
+    label24: Int8Array.from(label24), label12: Int8Array.from(label12), toOnset: f(toOnset), onset: onsets, end: ends,
+    inputs: { creatinine: f(cr), creatinineChange: f(dcr), urineOutput: f(uo), bun: f(bun) }, surgical, system,
   };
 }
 
-/** Same rows with risks mapped through a calibration; `raw` means the risks are logits (simulated raw scores). */
-export function calibrated(c: Cohort, c24: Calibration, c12: Calibration, raw = false): Cohort {
-  const map = (v: Float64Array, k: Calibration) =>
-    v.map((x) => sigmoid(k.a + k.b * (raw ? x : logit(x))));
+const design = (d: SyntheticData) => [
+  d.inputs.creatinine.map(Math.log), d.inputs.creatinineChange, d.inputs.urineOutput.map(Math.log), d.inputs.bun.map(Math.log),
+];
+
+/** Unpenalised logistic regression (Newton-Raphson) of y (rows with -1 skipped) on columns X; w[0] is the intercept. */
+export function fitLogistic(X: ArrayLike<number>[], y: ArrayLike<number>): number[] {
+  const k = X.length + 1;
+  const w = new Array<number>(k).fill(0);
+  const x = new Float64Array(k);
+  for (let it = 0; it < 30; it++) {
+    const g = new Array<number>(k).fill(0);
+    const H = Array.from({ length: k }, () => new Array<number>(k + 1).fill(0));
+    for (let r = 0; r < y.length; r++) {
+      if (y[r] < 0) continue;
+      x[0] = 1;
+      let s = w[0];
+      for (let j = 1; j < k; j++) s += w[j] * (x[j] = X[j - 1][r]);
+      const p = sigmoid(s), v = p * (1 - p);
+      for (let a = 0; a < k; a++) {
+        g[a] += (y[r] - p) * x[a];
+        for (let b = 0; b <= a; b++) H[a][b] += v * x[a] * x[b];
+      }
+    }
+    for (let a = 0; a < k; a++) {
+      for (let b = a + 1; b < k; b++) H[a][b] = H[b][a];
+      H[a][k] = g[a];
+    }
+    for (let c = 0; c < k; c++) { // Gauss-Jordan on [H | g]
+      let piv = c;
+      for (let r = c + 1; r < k; r++) if (Math.abs(H[r][c]) > Math.abs(H[piv][c])) piv = r;
+      [H[c], H[piv]] = [H[piv], H[c]];
+      for (let r = 0; r < k; r++) {
+        if (r === c) continue;
+        const m = H[r][c] / H[c][c];
+        for (let q = c; q <= k; q++) H[r][q] -= m * H[c][q];
+      }
+    }
+    let step = 0;
+    for (let a = 0; a < k; a++) {
+      const d = H[a][k] / H[a][a];
+      w[a] += d;
+      step += Math.abs(d);
+    }
+    if (!(step > 1e-9)) break;
+  }
+  return w;
+}
+
+/** Area under the ROC curve of the 24 h risk over eligible rows. */
+export function auroc24(c: Cohort) {
+  const rows = Array.from(c.r24.keys()).filter((i) => c.label24[i] >= 0).sort((i, j) => c.r24[i] - c.r24[j]);
+  let pos = 0, neg = 0, ranks = 0;
+  rows.forEach((i, r) => {
+    if (c.label24[i] === 1) {
+      pos++;
+      ranks += r + 1;
+    } else neg++;
+  });
+  return (ranks - (pos * (pos + 1)) / 2) / (pos * neg);
+}
+
+/**
+ * A small stand-in for the real model (which cannot leave a credentialed computer): logistic regression on the four
+ * charted inputs, one per horizon, trained in the browser on synthetic patients of one system.
+ */
+export type StandInModel = {
+  trainedOn: SystemId;
+  patients: number;
+  w24: number[];
+  w12: number[];
+  auroc24: number; // on new patients of its own system
+  oe: number; // actual / predicted AKI within 24 h on new patients of its own system
+};
+const TRAIN_PATIENTS = 8000;
+const models = new Map<string, StandInModel>();
+export function trainStandIn(system: SystemId, seed = DEFAULT_SEED): StandInModel {
+  const key = system + seed;
+  if (!models.has(key)) {
+    const train = generate(TRAIN_PATIENTS, seed + 11, system, 'TRAIN');
+    const X = design(train);
+    const m: StandInModel = { trainedOn: system, patients: TRAIN_PATIENTS, w24: fitLogistic(X, train.label24), w12: fitLogistic(X, train.label12), auroc24: NaN, oe: NaN };
+    const own = scoreWith(m, generate(LATER, seed + 12, system, 'OWN'));
+    models.set(key, { ...m, auroc24: auroc24(own), oe: observedOverExpected(own) });
+  }
+  return models.get(key)!;
+}
+/** The data with the stand-in model's 24 h and 12 h risks filled in. */
+export function scoreWith<T extends SyntheticData>(m: Pick<StandInModel, 'w24' | 'w12'>, d: T): T {
+  const X = design(d);
+  const risk = (w: number[]) =>
+    d.hour.map((_, r) => {
+      let s = w[0];
+      for (let j = 0; j < X.length; j++) s += w[j + 1] * X[j][r];
+      return sigmoid(s);
+    });
+  return { ...d, r24: risk(m.w24), r12: risk(m.w12) };
+}
+
+/** What a dataset looks like: sizes, AKI, patient mix and the typical recorded inputs. */
+export type DatasetSummary = {
+  system: SystemId;
+  patients: number;
+  patientHours: number;
+  akiPatients: number;
+  surgicalShare: number;
+  creatinineEvery: number;
+  medians: Record<InputKey, number>;
+};
+const median = (v: ArrayLike<number>) => {
+  const s = Float64Array.from(v).sort();
+  return s.length ? (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2 : NaN;
+};
+export function describe(d: SyntheticData): DatasetSummary {
+  let aki = 0, surg = 0;
+  for (let i = 0; i < d.ids.length; i++) {
+    surg += d.surgical[i];
+    for (let r = d.start[i]; r < d.start[i + 1]; r++) if (isTrue(d, r)) { aki++; break; }
+  }
+  return {
+    system: d.system,
+    patients: d.ids.length,
+    patientHours: d.hour.length,
+    akiPatients: aki,
+    surgicalShare: surg / d.ids.length,
+    creatinineEvery: SYSTEMS[d.system].creatinineEvery,
+    medians: Object.fromEntries(INPUTS.map((x) => [x.key, median(d.inputs[x.key])])) as Record<InputKey, number>,
+  };
+}
+export type SampleRow = { patient: string; hour: number; surgical: boolean } & Record<InputKey, number> & { aki24: number };
+/** A few rows of one patient who develops AKI and one who does not, every 6 hours. */
+export function sampleRows(d: SyntheticData): SampleRow[] {
+  const pick = (want: boolean) => {
+    for (let i = 0; i < d.ids.length; i++) if (!Number.isNaN(d.onset[i]) === want && d.start[i + 1] - d.start[i] >= 24) return i;
+    return 0;
+  };
+  const rows: SampleRow[] = [];
+  for (const i of [pick(true), pick(false)])
+    for (let r = d.start[i]; r < d.start[i + 1]; r++)
+      if ((d.hour[r] - 1) % 6 === 0 && rows.filter((x) => x.patient === d.ids[i]).length < 4)
+        rows.push({
+          patient: d.ids[i], hour: d.hour[r], surgical: d.surgical[i] === 1,
+          ...(Object.fromEntries(INPUTS.map((x) => [x.key, d.inputs[x.key][r]])) as Record<InputKey, number>),
+          aki24: d.label24[r],
+        });
+  return rows;
+}
+/** The dataset as a CSV (inputs, hidden patient mix, labels; plus the model's risks when scored). */
+export function datasetCsv(d: SyntheticData, scored = false) {
+  const head = ['patient_id', 'icu_hour', 'creatinine_mg_dl', 'creatinine_change_24h', 'urine_output_ml_kg_h', 'bun_mg_dl',
+    'surgical_not_a_model_input', ...(scored ? ['risk_24h', 'risk_12h'] : []), 'aki_onset_hour', 'icu_discharge_hour'];
+  const out = [head.join(',')];
+  for (let i = 0; i < d.ids.length; i++) {
+    const onset = Number.isFinite(d.onset[i]) ? d.onset[i].toFixed(1) : '';
+    for (let r = d.start[i]; r < d.start[i + 1]; r++)
+      out.push([d.ids[i], d.hour[r], d.inputs.creatinine[r].toFixed(2), d.inputs.creatinineChange[r].toFixed(2),
+        d.inputs.urineOutput[r].toFixed(2), d.inputs.bun[r].toFixed(1), d.surgical[i],
+        ...(scored ? [d.r24[r].toFixed(4), d.r12[r].toFixed(4)] : []), onset, d.end[i]].join(','));
+  }
+  return out.join('\n') + '\n';
+}
+
+/** Same rows with risks mapped through a calibration. */
+export function calibrated(c: Cohort, c24: Calibration, c12: Calibration): Cohort {
+  const map = (v: Float64Array, k: Calibration) => v.map((x) => sigmoid(k.a + k.b * logit(x)));
   return { ...c, r24: map(c.r24, c24), r12: map(c.r12, c12) };
 }
 
@@ -429,35 +615,36 @@ export type AdaptationInput = {
   delta?: number; // 0.05: the budget holds with 95% confidence
   seed?: number;
 };
-export type AdaptationResult = AdaptationCore & { input: Required<AdaptationInput>; oldSystemOE: number; seconds: number };
+export type AdaptationResult = AdaptationCore & {
+  input: Required<AdaptationInput>;
+  model: StandInModel;
+  oldSystemOE: number;
+  seconds: number;
+};
 
-/** Default sample: its local drift is typical of the simulated population (other samples vary, as in the study). */
+/** Default sample: its local drift is typical of the synthetic population (other samples vary, as in the study). */
 export const DEFAULT_SEED = 20261583;
 const LATER = 10000;
 const POPULATION = 20000;
-const sources = new Map<string, { c24: Calibration; c12: Calibration }>();
-/** The model's own calibration: Platt fitted on simulated patients of the system it was trained on. */
-function source(trainedOn: SystemId, seed: number) {
-  const key = trainedOn + seed;
-  if (!sources.has(key)) {
-    const train = simulate(10000, seed, trainedOn, trainedOn, 'TRAIN');
-    sources.set(key, { c24: fitPlatt(train.r24, train.label24), c12: fitPlatt(train.r12, train.label12) });
-  }
-  const src = sources.get(key)!;
-  return (c: Cohort) => calibrated(c, src.c24, src.c12, true);
-}
 const defaults = (input: AdaptationInput): Required<AdaptationInput> => ({ delta: 0.05, seed: DEFAULT_SEED, ...input });
 
-/** What the site does after a switch, on simulated patients of the new system. */
+/** Both synthetic datasets as the page shows them before the switch. */
+export function previewDatasets(seed = DEFAULT_SEED) {
+  return (['carevue', 'metavision'] as const).map((s) => {
+    const d = generate(2000, seed + 5, s, s === 'carevue' ? 'CV' : 'MV');
+    return { summary: describe(d), sample: sampleRows(d) };
+  });
+}
+
+/** What the site does after a switch: the stand-in model trained on the old system meets the new system's patients. */
 export function adapt(input: AdaptationInput): AdaptationResult {
   const t0 = performance.now();
   const p = defaults(input);
-  const onSource = source(p.trainedOn, p.seed);
-  const local = onSource(simulate(p.localPatients, p.seed + 1, p.trainedOn, p.newSystem, 'LOCAL'));
-  const later = onSource(simulate(LATER, p.seed + 2, p.trainedOn, p.newSystem, 'LATER'));
-  const old = onSource(simulate(LATER, p.seed + 3, p.trainedOn, p.trainedOn, 'OLD'));
+  const model = trainStandIn(p.trainedOn, p.seed);
+  const local = scoreWith(model, generate(p.localPatients, p.seed + 1, p.newSystem, 'LOCAL'));
+  const later = scoreWith(model, generate(LATER, p.seed + 2, p.newSystem, 'LATER'));
   const core = adaptOn(local, later, p.budget, p.delta);
-  return { ...core, input: p, oldSystemOE: observedOverExpected(old), seconds: (performance.now() - t0) / 1000 };
+  return { ...core, input: p, model, oldSystemOE: model.oe, seconds: (performance.now() - t0) / 1000 };
 }
 
 export type Guarantee = { repeats: number; oldSystemThreshold: number; localAdaptation: number };
@@ -468,13 +655,13 @@ export type Guarantee = { repeats: number; oldSystemThreshold: number; localAdap
  */
 export function checkGuarantee(input: AdaptationInput, repeats = 40, progress: (done: number) => void = () => {}): Guarantee {
   const p = defaults(input);
-  const onSource = source(p.trainedOn, p.seed);
-  const population = onSource(simulate(POPULATION, p.seed + 7, p.trainedOn, p.newSystem, 'POP'));
+  const model = trainStandIn(p.trainedOn, p.seed);
+  const population = scoreWith(model, generate(POPULATION, p.seed + 7, p.newSystem, 'POP'));
   let localMet = 0, oldMet = 0;
   for (let k = 0; k < repeats; k++) {
     progress(k);
     const s = p.seed + 1000 + 2 * k;
-    const loc = onSource(simulate(p.localPatients, s, p.trainedOn, p.newSystem, 'REPEAT'));
+    const loc = scoreWith(model, generate(p.localPatients, s, p.newSystem, 'REPEAT'));
     const kc = fitLocalCalibration(loc);
     const j = certify(counts(calibrated(loc, kc.c24, kc.c12)), p.budget, p.delta).index;
     if (j !== null) {
@@ -482,7 +669,7 @@ export function checkGuarantee(input: AdaptationInput, repeats = 40, progress: (
       const m = evaluate(population, originalScale(t, kc.c24), originalScale(0.5 * t, kc.c12));
       if (m.falseAlertsPerPatientDay <= p.budget) localMet++;
     }
-    const old = onSource(simulate(p.localPatients, s + 1, p.trainedOn, p.trainedOn, 'REPEAT'));
+    const old = scoreWith(model, generate(p.localPatients, s + 1, p.trainedOn, 'REPEAT'));
     const jo = certify(counts(old), p.budget, p.delta).index;
     if (jo !== null && evaluate(population, GRID[jo]).falseAlertsPerPatientDay <= p.budget) oldMet++;
   }
@@ -490,12 +677,64 @@ export function checkGuarantee(input: AdaptationInput, repeats = 40, progress: (
   return { repeats, oldSystemThreshold: oldMet / repeats, localAdaptation: localMet / repeats };
 }
 
+/**
+ * Real data, on the local website only: the same steps on MIMIC-III patients scored by the real model trained on the
+ * other system (files from scripts/export_real_switch_data.py, read through the local API). `local` is a sample of the
+ * new system's validation patients, `later` its test patients. Only aggregate numbers leave this function.
+ */
+export function adaptReal(files: { local: string; later: string; old: string }, budget: number, localPatients: number, seed = DEFAULT_SEED, delta = 0.05) {
+  const t0 = performance.now();
+  const pool = parseLocalCsv(files.local);
+  const later = parseLocalCsv(files.later);
+  const old = parseLocalCsv(files.old);
+  const keep = sampleIndex(pool.ids.length, Math.min(localPatients, pool.ids.length), seed);
+  const local = subset(pool, (i) => keep.has(i));
+  const core = adaptOn(local, later, budget, delta);
+  return { ...core, poolPatients: pool.ids.length, oldSystemOE: observedOverExpected(old), oldAuroc24: auroc24(old), seconds: (performance.now() - t0) / 1000 };
+}
+/** The real-data guarantee: repeated local samples from the validation pool, each checked on the test patients. */
+export function checkGuaranteeReal(files: { local: string; later: string; old: string }, budget: number, localPatients: number, repeats = 40, progress: (done: number) => void = () => {}, delta = 0.05): Guarantee {
+  const pool = parseLocalCsv(files.local);
+  const later = parseLocalCsv(files.later);
+  const old = parseLocalCsv(files.old);
+  let localMet = 0, oldMet = 0;
+  for (let k = 0; k < repeats; k++) {
+    progress(k);
+    const s = DEFAULT_SEED + 1000 + 2 * k;
+    const keep = sampleIndex(pool.ids.length, Math.min(localPatients, pool.ids.length), s);
+    const loc = subset(pool, (i) => keep.has(i));
+    const kc = fitLocalCalibration(loc);
+    const j = certify(counts(calibrated(loc, kc.c24, kc.c12)), budget, delta).index;
+    if (j !== null) {
+      const t = GRID[j];
+      if (evaluate(later, originalScale(t, kc.c24), originalScale(0.5 * t, kc.c12)).falseAlertsPerPatientDay <= budget) localMet++;
+    }
+    const keepOld = sampleIndex(old.ids.length, Math.min(localPatients, old.ids.length), s + 1);
+    const jo = certify(counts(subset(old, (i) => keepOld.has(i))), budget, delta).index;
+    if (jo !== null && evaluate(later, GRID[jo]).falseAlertsPerPatientDay <= budget) oldMet++;
+  }
+  progress(repeats);
+  return { repeats, oldSystemThreshold: oldMet / repeats, localAdaptation: localMet / repeats };
+}
+/** k distinct positions out of n, drawn with a seed (partial Fisher-Yates). */
+function sampleIndex(n: number, k: number, seed: number) {
+  const u = rng(seed);
+  const a = Array.from({ length: n }, (_, i) => i);
+  for (let i = 0; i < k; i++) {
+    const j = i + Math.floor(u() * (n - i));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return new Set(a.slice(0, k));
+}
+
 // ------------------------------------------------------------------------------------------------ local CSV
 export const CSV_COLUMNS = ['patient_id', 'icu_hour', 'risk_24h', 'risk_12h', 'aki_onset_hour', 'icu_discharge_hour'];
 
 /**
  * Hourly risks of a site's own patients, one row per patient and ICU hour (hours 1-72 before AKI onset), with the
- * AKI onset hour derived from creatinine (empty without AKI) and the ICU discharge hour; labels are derived here.
+ * AKI onset hour derived from creatinine (empty without AKI) and the ICU discharge hour; labels are derived here
+ * unless the file brings its own `label_24h` and `label_12h` columns (1 AKI, 0 none, -1 not eligible), as the
+ * local real-data export does (scripts/export_real_switch_data.py, the study's own labels).
  */
 export function parseLocalCsv(text: string): Cohort {
   const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim());
@@ -503,11 +742,15 @@ export function parseLocalCsv(text: string): Cohort {
   const col = CSV_COLUMNS.map((c) => head.indexOf(c));
   const missing = CSV_COLUMNS.filter((_, i) => col[i] < 0);
   if (missing.length) throw new Error('Missing column(s): ' + missing.join(', '));
-  const byPatient = new Map<string, { hour: number; r24: number; r12: number; onset: number; end: number }[]>();
+  const l24 = head.indexOf('label_24h');
+  const l12 = head.indexOf('label_12h');
+  const ownLabels = l24 >= 0 && l12 >= 0;
+  const byPatient = new Map<string, { hour: number; r24: number; r12: number; onset: number; end: number; y24: number; y12: number }[]>();
   for (let l = 1; l < lines.length; l++) {
     const v = lines[l].split(',').map((x) => x.trim());
     const num = (i: number) => (v[col[i]] === '' || v[col[i]] === undefined ? NaN : Number(v[col[i]]));
-    const row = { hour: num(1), r24: num(2), r12: num(3), onset: num(4), end: num(5) };
+    const row = { hour: num(1), r24: num(2), r12: num(3), onset: num(4), end: num(5),
+      y24: ownLabels ? Number(v[l24]) : NaN, y12: ownLabels ? Number(v[l12]) : NaN };
     if (!v[col[0]] || !Number.isFinite(row.hour) || !(row.r24 >= 0 && row.r24 <= 1) || !(row.r12 >= 0 && row.r12 <= 1) || !Number.isFinite(row.end))
       throw new Error('Row ' + (l + 1) + ': needs patient_id, icu_hour, risks between 0 and 1, and icu_discharge_hour');
     if (!byPatient.has(v[col[0]])) byPatient.set(v[col[0]], []);
@@ -530,8 +773,8 @@ export function parseLocalCsv(text: string): Cohort {
       r24.push(r.r24);
       r12.push(r.r12);
       toOnset.push(Number.isFinite(ahead) ? ahead : NaN);
-      label24.push(ahead > 0 && ahead <= 24 ? 1 : r.end >= r.hour + 24 ? 0 : -1);
-      label12.push(ahead > 0 && ahead <= 12 ? 1 : r.end >= r.hour + 12 ? 0 : -1);
+      label24.push(ownLabels ? r.y24 : ahead > 0 && ahead <= 24 ? 1 : r.end >= r.hour + 24 ? 0 : -1);
+      label12.push(ownLabels ? r.y12 : ahead > 0 && ahead <= 12 ? 1 : r.end >= r.hour + 12 ? 0 : -1);
     }
   }
   start.push(hour.length);
@@ -581,15 +824,7 @@ export function adaptCsv(text: string, budget: number, delta = 0.05): Adaptation
   return adaptOn(subset(all, (i) => i % 3 !== 2), subset(all, (i) => i % 3 === 2), budget, delta);
 }
 
-/** Example file in the CSV format: simulated MetaVision patients scored by the CareVue model (no real data). */
+/** Example site file: synthetic MetaVision patients scored by the stand-in model trained on CareVue (no real data). */
 export function exampleCsv(patients = 1500, seed = 4242) {
-  const src = source('carevue', DEFAULT_SEED);
-  const c = src(simulate(patients, seed, 'carevue', 'metavision', 'MV'));
-  const out = [CSV_COLUMNS.join(',')];
-  for (let i = 0; i < c.ids.length; i++) {
-    const onset = Number.isFinite(c.onset[i]) ? c.onset[i].toFixed(1) : '';
-    for (let r = c.start[i]; r < c.start[i + 1]; r++)
-      out.push([c.ids[i], c.hour[r], c.r24[r].toFixed(4), c.r12[r].toFixed(4), onset, c.end[i]].join(','));
-  }
-  return out.join('\n') + '\n';
+  return datasetCsv(scoreWith(trainStandIn('carevue'), generate(patients, seed, 'metavision', 'MV')), true);
 }
