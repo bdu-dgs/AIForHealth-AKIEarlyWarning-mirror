@@ -23,7 +23,7 @@ import { Choice } from '@/components/clinical/choice';
 import { AlertBudgetPanel, useAlertSetting } from '@/components/clinical/alert-budget-panel';
 import { SystemSwitch } from '@/components/clinical/system-switch';
 import { TryModel } from '@/components/clinical/try-model';
-import { withAlertSetting } from '@/lib/alert-budget';
+import { SYSTEM_NAME, restoreHome, wardSystem, withAlertSetting } from '@/lib/alert-budget';
 import {
   api,
   post,
@@ -63,6 +63,12 @@ export default function App() {
   const [route, setRoute] = useState(window.location.pathname);
   const [refresh, setRefresh] = useState(0);
   const alertSetting = useAlertSetting();
+  const ward = wardSystem(alertSetting);
+  const otherSystem = ward.system === 'metavision' ? 'carevue' : 'metavision';
+  const switchSystem = () => {
+    if (ward.system !== ward.home) restoreHome();
+    else navigate('/system?run=' + (ward.home === 'metavision' ? 'mv-cv' : 'cv-mv'));
+  };
   const navigate = useCallback((path: string) => {
     window.history.pushState({}, '', path);
     setRoute(path.split('?')[0]);
@@ -138,7 +144,7 @@ export default function App() {
   };
   const demo = health?.clock.mode === 'demo' ? health.clock : null;
   const modelText = STATIC_DEMO && health?.model_status === 'running'
-    ? 'Real model running in your browser · ' + health.model?.policy_version
+    ? 'Model running in your browser · ' + SYSTEM_NAME[ward.system] + ' ICU'
     : health?.model_status === 'running'
       ? 'Model running · ' + health.model?.policy_version
       : health?.model_status === 'error'
@@ -314,7 +320,7 @@ export default function App() {
                 ? 'DATA ENTRY'
                 : detailId
                   ? 'PATIENT DETAIL'
-                  : 'PATIENT MONITORING'}
+                  : 'PATIENT MONITORING · ' + SYSTEM_NAME[ward.system].toUpperCase() + ' ICU'}
             </p>
             <h1>{system ? 'Switch record system' : dataset ? 'Dataset preview' : input ? 'Data entry' : detailId ? 'Patient detail' : 'Patient monitoring'}</h1>
             <p className="muted">
@@ -323,7 +329,7 @@ export default function App() {
                 : detailId
                   ? 'Continuous observations and full history, replayed by actual availability time.'
                   : STATIC_DEMO
-                    ? 'Four synthetic ICU patients, scored hour by hour by the locked model running in this browser.'
+                    ? 'Scored hour by hour by the model running in this browser.'
                     : 'Observations and predictions for each patient, shown together on one card.'}
             </p>
           </div>
@@ -367,9 +373,9 @@ export default function App() {
                 <span className="hero-step">1</span>
                 <h2>Predict AKI up to 24 h ahead</h2>
                 <p>
-                  A LightGBM model on 246 routine ICU inputs, trained on 32,907 MIMIC-III patients: test AUROC 0.817
-                  for AKI within 24 h; its alert rule warns before 72% of AKI events, about 12 h ahead. The real model
-                  runs in this browser on four synthetic patients; open one and add a lab value to see it rescore.
+                  LightGBM on 246 routine ICU inputs, trained on 32,907 MIMIC-III patients. Test AUROC 0.817 at 24 h;
+                  warns before 72% of AKI events, about 12 h ahead. The model runs live in this browser: open a patient
+                  and add a lab value.
                 </p>
                 <Button variant="outline" onClick={() => navigate('/patients/DEMO-002')}>
                   See a warned patient
@@ -379,25 +385,25 @@ export default function App() {
                 <span className="hero-step">2</span>
                 <h2>Switch record system, keep the warnings usable</h2>
                 <p>
-                  Moved to an ICU with another record system, the model still ranks patients well, but its risk
-                  percentages drift: false alerts go over budget or detection drops (75.8% → 67.4%). One click
-                  recalibrates on the new system's own first patients and certifies a new threshold; the false-alert
-                  budget then holds in 98-100% of repeats instead of 65%.
+                  On a new record system the model still ranks patients well, but its risks drift and the fixed
+                  threshold breaks. One click recalibrates on the new system's first patients and certifies a new
+                  threshold: the false-alert budget holds in 98-100% of repeats (65% without).
                 </p>
-                <Button onClick={() => navigate('/system?run=mv-cv')}>
+                <Button onClick={switchSystem}>
                   <Shuffle size={16} />
-                  Run the switch
+                  {ward.system === ward.home ? 'Switch to ' + SYSTEM_NAME[otherSystem] : 'Back to ' + SYSTEM_NAME[otherSystem]}
                 </Button>
               </div>
             </section>
             <p className="hero-rule">
-              <strong>Reading a card:</strong> <span className="dot warn" /> AKI warning when the 24 h risk is at least
-              21% and the 12 h risk at least 10.5%. The ICU clock starts at hour 36; move it with +1 h / +6 h or
-              Restart. All patients are synthetic.
+              <strong>Reading a card:</strong> <span className="dot warn" /> AKI warning when both the 24 h risk and
+              the 12 h risk reach their thresholds (below). The clock starts at ICU hour 36; move it with +1 h / +6 h.
             </p>
           </>
         )}
-        {!input && !dataset && !system && <AlertBudgetPanel />}
+        {!input && !dataset && !system && (
+          <AlertBudgetPanel onSwitch={(direction) => navigate('/system?run=' + direction)} />
+        )}
         {error && (
           <div className="notice error" role="alert">
             <span>{error}</span>
@@ -426,7 +432,7 @@ export default function App() {
             . Check the file contract on the Data entry tab.
           </div>
         )}
-        {system ? <SystemSwitch /> : dataset ? <DatasetPreview /> : input ? (
+        {system ? <SystemSwitch onOpenWard={() => navigate('/')} /> : dataset ? <DatasetPreview /> : input ? (
           <InputPanel
             patients={patients}
             selected={detailId}
@@ -458,7 +464,8 @@ export default function App() {
             <div className="overview-heading">
               <h2>
                 <Users size={18} />
-                Patient overview <span className="count">{patients.length}</span>
+                {STATIC_DEMO ? 'Four representative synthetic cases' : 'Patient overview'}{' '}
+                <span className="count">{patients.length}</span>
               </h2>
               <div className="toolbar">
                 <div className="search-box">
@@ -489,6 +496,15 @@ export default function App() {
                 </Button>
               </div>
             </div>
+            {STATIC_DEMO && (
+              <p className="cases-note">
+                Synthetic patients chosen to cover the typical courses, shown in the{' '}
+                <strong>{SYSTEM_NAME[ward.system]} ICU</strong>
+                {ward.system !== ward.home ? ' with the setting adapted after the switch' : ''}: A stays stable; B (sepsis)
+                develops AKI; C (cardiac surgery, chronic kidney disease) gets warnings without AKI, i.e. false alarms;
+                D has a short drop in blood pressure and recovers.
+              </p>
+            )}
             {filtered.length ? (
               <div className="patient-rows">
                 {filtered

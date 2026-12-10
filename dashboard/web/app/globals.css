@@ -1706,3 +1706,68 @@ footer {
     grid-template-columns: 1fr;
   }
 }
+
+/* Ward record system: colour of the system (as on the switch page), toggle, open-ward link after a switch. */
+.budget-panel.system-metavision {
+  border-top: 4px solid #c0864f;
+}
+.budget-panel.system-carevue {
+  border-top: 4px solid #4f7cc0;
+}
+.budget-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.system-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #7f929d;
+}
+.system-toggle span {
+  margin-right: 4px;
+}
+.system-toggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #d4dfe5;
+  background: white;
+  color: #46606f;
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 13px;
+}
+.system-toggle button:hover {
+  border-color: #9cc9d9;
+}
+.system-toggle button.active.metavision {
+  background: #c0864f;
+  border-color: #c0864f;
+  color: white;
+}
+.system-toggle button.active.carevue {
+  background: #4f7cc0;
+  border-color: #4f7cc0;
+  color: white;
+}
+.cases-note {
+  margin: -6px 0 14px;
+  font-size: 13px;
+  color: #46606f;
+}
+.adapt-open-ward {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0 4px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #e9f1fb;
+  border: 1px solid #c4d6ef;
+  font-size: 14px;
+}

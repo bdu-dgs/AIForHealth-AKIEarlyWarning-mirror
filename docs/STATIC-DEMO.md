@@ -30,7 +30,16 @@ weights learned from MIMIC-III, no patient rows (each leaf needs at least 300 tr
 ## Using the demo
 
 - The landing page shows the project's two points as two cards: (1) prediction (see a warned patient) and (2) the
-  record-system switch (`Run the switch` opens `/system?run=mv-cv`), then how to read a card.
+  record-system switch, then how to read a card. The four patients are presented as four representative synthetic
+  cases (stable; sepsis that develops AKI; cardiac surgery with CKD and false alarms; transient hypotension).
+- **Ward record system** (panel above the patients, toggle MetaVision / CareVue): the ward opens as the MetaVision
+  ICU with the model's own setting (policy v3 or a budget). Choosing CareVue opens `/system?run=mv-cv`; when the eight
+  steps finish, the switch's setting is put on the ward (`applySite` in `lib/alert-budget.ts`) and "Open the CareVue
+  ward" returns to the patients: their 24 h and 12 h risks pass through the new calibration and the certified
+  threshold applies (default run: 18.5%, 12 h 9.25%; on 10,000 later synthetic CareVue patients 0.223 false alerts per
+  patient-day vs 0.253 unadapted). Choosing MetaVision again restores the home setting at once. Running the other
+  direction on the switch page (CareVue -> MetaVision) makes CareVue the home system. The state is kept for the
+  browser tab (sessionStorage).
 - On loading, the browser model recomputes every recorded risk from the observations visible when it was generated
   (280 patient-hours in about 0.2 s); the header tooltip reports how many equal the recording (1,120 of 1,120).
 - **Try the model** (patient page): add a creatinine, urine output, BUN, potassium, mean blood pressure or heart rate

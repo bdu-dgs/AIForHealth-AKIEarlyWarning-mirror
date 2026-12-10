@@ -21,6 +21,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Choice } from './choice';
 import { STATIC_DEMO } from '@/lib/api';
+import { applySite } from '@/lib/alert-budget';
 import {
   DEFAULT_SEED,
   POLICY_V3_THRESHOLD,
@@ -82,7 +83,7 @@ function useWorker(onMessage: (m: { kind: string; [k: string]: unknown }) => voi
   return (request: WorkerRequest) => worker.current?.postMessage(request);
 }
 
-export function SystemSwitch() {
+export function SystemSwitch({ onOpenWard }: { onOpenWard: () => void }) {
   const [data, setData] = useState<'synthetic' | 'real'>('synthetic');
   const [real, setReal] = useState<RealStatus | null>(null);
   const [scenario, setScenario] = useState<Direction>('mv-cv');
@@ -98,6 +99,7 @@ export function SystemSwitch() {
   const [guarantee, setGuarantee] = useState<Guarantee | null>(null);
   const [guaranteeDone, setGuaranteeDone] = useState(0);
   const [error, setError] = useState('');
+  const [applied, setApplied] = useState(false);
   const pending = useRef<Omit<Outcome, 'core' | 'model' | 'oldSystemOE'> | null>(null);
   const choice = SCENARIOS.find((s) => s.value === scenario)!;
   const budget = Number(budgetText);
@@ -178,6 +180,7 @@ export function SystemSwitch() {
   const start = (request: WorkerRequest, meta: NonNullable<typeof pending.current>) => {
     setError('');
     setOutcome(null);
+    setApplied(false);
     setGuarantee(null);
     setGuaranteeDone(0);
     setShown(0);
@@ -230,6 +233,31 @@ export function SystemSwitch() {
     }
     if (running) {
       setRunning(false);
+      // A finished switch puts its setting on the ward, which is now on the new system.
+      const c = outcome.core;
+      if (outcome.source !== 'uploaded' && outcome.newSystem && c.threshold !== null && c.after) {
+        applySite(
+          {
+            system: outcome.newSystem,
+            trainedOn: outcome.newSystem === 'carevue' ? 'metavision' : 'carevue',
+            source: outcome.source === 'real' ? 'real' : 'synthetic',
+            localPatients: c.local.patients,
+            checkPatients: c.checkPatients,
+            c24: c.localCalibration.c24,
+            c12: c.localCalibration.c12,
+            unadapted: { falseAlertsPerPatientDay: c.before.falseAlertsPerPatientDay, detection: c.before.detection },
+          },
+          budget,
+          c.threshold,
+          {
+            falseAlertsPerPatientDay: c.after.falseAlertsPerPatientDay,
+            detection: c.after.detection,
+            ppv: c.after.ppv,
+            leadHours: c.after.leadHours,
+          },
+        );
+        setApplied(true);
+      }
       if (outcome.guarantee) post(outcome.guarantee);
     }
   }, [outcome, collected, shown, running]);
@@ -272,11 +300,11 @@ export function SystemSwitch() {
         <div className="adapt-setup-text">
           <h2>Move the model to an ICU with another record system</h2>
           <p className="muted">
-            MIMIC-III contains two ICU record systems: CareVue (2001-2008) and MetaVision (2008-2012). A model trained
-            on one still ranks the other's patients well, but its risk percentages drift, so a fixed alert threshold
-            gives the wrong number of alerts. The fix needs no retraining and no chart review: label the new system's
-            first patients from their own later creatinine, (1) refit the risk calibration and (2) certify the alert
-            threshold for the unit's false-alert budget. This page runs both steps.
+            MIMIC-III has two ICU record systems, CareVue (2001-2008) and MetaVision (2008-2012). Moved from one to
+            the other, the model still ranks patients well, but its risks drift and the fixed threshold gives the wrong
+            number of alerts. The repair needs no retraining and no chart review: from the new system's first patients,
+            (1) recalibrate the risks and (2) certify a threshold for the unit's false-alert budget. When the eight
+            steps finish, the ward switches to the new system with that setting.
           </p>
         </div>
         {STATIC_DEMO ? (
@@ -540,6 +568,16 @@ export function SystemSwitch() {
                 {num(c.local.patients)} local patients in {o.source === 'real' ? 'seconds' : 'about a second'}, with no
                 retraining.
               </p>
+            )}
+            {applied && (
+              <div className="adapt-open-ward">
+                <span>
+                  The ward is now on <strong>{o.system}</strong> with this setting.
+                </span>
+                <Button onClick={onOpenWard}>
+                  Open the {o.system} ward <ArrowRight size={15} />
+                </Button>
+              </div>
             )}
             <div className="adapt-actions">
               {c.threshold !== null && (

@@ -5,6 +5,8 @@ import { Input } from '@/components/ui/input';
 import { Choice } from '@/components/clinical/choice';
 import { post, type Patient } from '@/lib/api';
 import { TRY_METRICS, type Measured } from '@/lib/try-metrics';
+import { useAlertSetting } from '@/components/clinical/alert-budget-panel';
+import { siteRisk } from '@/lib/alert-budget';
 
 const pct = (v: number) => (100 * v).toFixed(1) + '%';
 
@@ -16,6 +18,7 @@ export function TryModel({ patient, onDone }: { patient: Patient; onDone: () => 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const m = TRY_METRICS[metric];
+  const setting = useAlertSetting();
   const submit = async () => {
     setBusy(true);
     setError('');
@@ -28,7 +31,12 @@ export function TryModel({ patient, onDone }: { patient: Patient; onDone: () => 
       setBusy(false);
     }
   };
-  const warned = (r: Measured['after']) => r.risk24 >= r.threshold && r.risk12 >= r.confirm;
+  // Shown as the ward shows risks: under a switched system's setting they are recalibrated and its threshold applies.
+  const view = (r: { risk24: number; risk12: number }) => ({ risk24: siteRisk(r.risk24, 24, setting), risk12: siteRisk(r.risk12, 12, setting) });
+  const threshold = setting.threshold;
+  const before = result?.before && view(result.before);
+  const after = result && view(result.after);
+  const warned = after && after.risk24 >= threshold && after.risk12 >= threshold / 2;
   return (
     <section className="panel try-model">
       <div>
@@ -36,10 +44,9 @@ export function TryModel({ patient, onDone }: { patient: Patient; onDone: () => 
           <FlaskConical size={18} /> Try the model: add a new result for {patient.name.split(' (')[0]}
         </h2>
         <p className="muted">
-          The locked model runs in your browser. Add a value at the current ICU hour and it recomputes all 246 inputs
-          and the four risks at once (lab results count as drawn 1 h ago and reported now). Restart in the header
-          removes added values. It predicts AKI that has not started yet: a creatinine already 1.5 times the
-          patient's baseline means AKI is present, which a doctor sees without a model.
+          The model runs in your browser: add a value at the current ICU hour and it recomputes all 246 inputs and
+          the risks in milliseconds. Restart removes added values. It predicts AKI that has not started yet; a
+          creatinine already 1.5 times baseline means AKI is present.
         </p>
       </div>
       <div className="try-form">
@@ -61,14 +68,14 @@ export function TryModel({ patient, onDone }: { patient: Patient; onDone: () => 
         </Button>
       </div>
       {error && <p className="form-error">{error}</p>}
-      {result && (
-        <p className={'try-result ' + (warned(result.after) ? 'warn' : 'ok')}>
-          ICU hour {result.hour}: 24 h risk {result.before ? pct(result.before.risk24) + ' → ' : ''}
-          <strong>{pct(result.after.risk24)}</strong>, 12 h risk {result.before ? pct(result.before.risk12) + ' → ' : ''}
-          <strong>{pct(result.after.risk12)}</strong> ·{' '}
-          {warned(result.after)
+      {result && after && (
+        <p className={'try-result ' + (warned ? 'warn' : 'ok')}>
+          ICU hour {result.hour}: 24 h risk {before ? pct(before.risk24) + ' → ' : ''}
+          <strong>{pct(after.risk24)}</strong>, 12 h risk {before ? pct(before.risk12) + ' → ' : ''}
+          <strong>{pct(after.risk12)}</strong> ·{' '}
+          {warned
             ? 'AKI warning (both risks over their thresholds)'
-            : `no warning (needs 24 h ≥ ${pct(result.after.threshold)} and 12 h ≥ ${pct(result.after.confirm)})`}{' '}
+            : `no warning (needs 24 h ≥ ${pct(threshold)} and 12 h ≥ ${pct(threshold / 2)})`}{' '}
           · {result.rescored} hours rescored in {Math.max(1, Math.round(result.ms))} ms
         </p>
       )}

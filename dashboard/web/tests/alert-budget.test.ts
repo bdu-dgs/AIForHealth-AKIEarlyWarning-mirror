@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { alertOf, type Prediction } from '../lib/api.ts';
-import { ALERT_SETTINGS, POLICY_VERSION, withAlertSetting } from '../lib/alert-budget.ts';
+import { ALERT_SETTINGS, POLICY_VERSION, applySite, getAlertSetting, restoreHome, wardSystem, withAlertSetting } from '../lib/alert-budget.ts';
 
 const reference = Date.parse('2020-01-01T01:00:00Z');
 const prediction = (risk24: number, risk12: number, policy = POLICY_VERSION) =>
@@ -69,4 +69,23 @@ test('displayed rates match the alert-budget-v1 report tables', () => {
   const sweep = rows('budget_sweep.csv').filter((r) => r.setting === 'in_distribution' && r.method === 'M1_budget');
   assert.equal(sweep.length, ALERT_SETTINGS.length - 1);
   for (const row of sweep) check(ALERT_SETTINGS.find((s) => s.budget === Number(row.budget))!, row);
+});
+
+test('a record-system switch recalibrates the ward risks and applies its threshold until the ward switches back', () => {
+  assert.deepEqual(wardSystem(), { system: 'metavision', home: 'metavision' });
+  applySite(
+    { system: 'carevue', trainedOn: 'metavision', source: 'synthetic', localPatients: 1000, checkPatients: 10000,
+      c24: { a: -0.26, b: 1 }, c12: { a: -0.12, b: 1.05 }, unadapted: { falseAlertsPerPatientDay: 0.253, detection: 0.706 } },
+    0.25, 0.185, { falseAlertsPerPatientDay: 0.223, detection: 0.688, ppv: 0.289, leadHours: 12.1 },
+  );
+  assert.deepEqual(wardSystem(), { system: 'carevue', home: 'metavision' });
+  const p = withAlertSetting(prediction(0.25, 0.12), getAlertSetting());
+  const recal = (r: number, a: number, b: number) => 1 / (1 + Math.exp(-(a + b * Math.log(r / (1 - r)))));
+  assert.ok(Math.abs(p.risk - recal(0.25, -0.26, 1)) < 1e-6);
+  assert.ok(Math.abs(p.threshold!.confirmation!.risk - recal(0.12, -0.12, 1.05)) < 1e-6);
+  assert.equal(p.threshold!.value, 0.185);
+  assert.equal(p.threshold!.confirmation!.value, 0.0925);
+  restoreHome();
+  assert.deepEqual(wardSystem(), { system: 'metavision', home: 'metavision' });
+  assert.equal(getAlertSetting(), ALERT_SETTINGS[0]);
 });
