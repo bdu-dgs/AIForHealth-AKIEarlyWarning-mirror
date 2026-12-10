@@ -19,6 +19,7 @@ export function useAlertSetting() {
 }
 
 const pct = (v: number) => String(Number((v * 100).toFixed(2))) + '%';
+const rate = (v: number) => (v * 100).toFixed(1).replace(/\.0$/, '') + '%';
 const SYSTEMS: SystemId[] = ['metavision', 'carevue'];
 
 /**
@@ -54,6 +55,7 @@ export function AlertBudgetPanel({ onSwitch }: { onSwitch: (direction: 'mv-cv' |
               <button key={x} className={x === system ? 'active ' + x : x} onClick={() => choose(x)} aria-pressed={x === system}>
                 {x !== system && x !== home && <Shuffle size={13} />}
                 {SYSTEM_NAME[x]}
+                {x === home && <small className="original-tag">original setting</small>}
               </button>
             ))}
           </div>
@@ -90,21 +92,21 @@ export function AlertBudgetPanel({ onSwitch }: { onSwitch: (direction: 'mv-cv' |
         <div>
           <dt>AKI events warned</dt>
           <dd>
-            {pct(s.detection)}
-            <small>0-24 h before onset{site && ' · without adapting ' + pct(site.unadapted.detection)}</small>
+            {rate(s.detection)}
+            <small>0-24 h before onset{site && ' · without adapting ' + rate(site.unadapted.detection)}</small>
           </dd>
         </div>
         <div>
           <dt>Alerts followed by AKI</dt>
           <dd>
-            {pct(s.ppv)}
+            {rate(s.ppv)}
             <small>median warning {s.leadHours.toFixed(1)} h ahead</small>
           </dd>
         </div>
       </dl>
       <p className="form-help">
         {site
-          ? `Rates from ${site.checkPatients.toLocaleString('en-US')} later ${site.source === 'real' ? 'real' : 'synthetic'} ${SYSTEM_NAME[system]} patients who took no part in the adaptation (switch page, step 7). Click ${SYSTEM_NAME[home]} to go back.`
+          ? `Rates from ${site.checkPatients.toLocaleString('en-US')} later ${site.source === 'real' ? 'real' : 'synthetic'} ${SYSTEM_NAME[system]} patients who took no part in the adaptation (switch page, step 7). Click ${SYSTEM_NAME[home]} to return to the original setting (no recalibration needed on the model's own system).`
           : 'Rates from the held-out test split (4,959 ICU patients, 959 AKI events).'}
       </p>
     </section>

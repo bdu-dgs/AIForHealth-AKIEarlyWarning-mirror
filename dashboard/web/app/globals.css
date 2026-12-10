@@ -81,7 +81,7 @@ small {
   color: #657985;
 }
 .masthead {
-  height: 82px;
+  min-height: 82px;
   background: #122d3c;
   color: #f6fbfe;
   display: flex;
@@ -1770,4 +1770,20 @@ footer {
   background: #e9f1fb;
   border: 1px solid #c4d6ef;
   font-size: 14px;
+}
+.header-status small.clock-hint {
+  color: #d6e8f0;
+  margin: 6px 0 0;
+}
+.masthead:has(.clock-hint) {
+  padding-top: 8px;
+  padding-bottom: 10px;
+}
+.system-toggle .original-tag {
+  font-size: 10px;
+  opacity: 0.8;
+  margin-left: 2px;
+}
+.system-toggle .original-tag::before {
+  content: '· ';
 }

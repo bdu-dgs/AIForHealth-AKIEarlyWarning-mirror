@@ -310,6 +310,11 @@ export default function App() {
               )}
             </div>
           )}
+          {demo && STATIC_DEMO && (
+            <small className="clock-hint">
+              Try it: move the clock forward to watch the risks change hour by hour; Restart replays from ICU hour 0.
+            </small>
+          )}
         </div>
       </header>
       <main>
@@ -391,7 +396,7 @@ export default function App() {
                 </p>
                 <Button onClick={switchSystem}>
                   <Shuffle size={16} />
-                  {ward.system === ward.home ? 'Switch to ' + SYSTEM_NAME[otherSystem] : 'Back to ' + SYSTEM_NAME[otherSystem]}
+                  {ward.system === ward.home ? 'Switch to ' + SYSTEM_NAME[otherSystem] : 'Back to ' + SYSTEM_NAME[otherSystem] + ' (original setting)'}
                 </Button>
               </div>
             </section>

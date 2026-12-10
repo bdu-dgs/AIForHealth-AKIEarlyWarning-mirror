@@ -41,7 +41,7 @@ export function TryModel({ patient, onDone }: { patient: Patient; onDone: () => 
     <section className="panel try-model">
       <div>
         <h2>
-          <FlaskConical size={18} /> Try the model: add a new result for {patient.name.split(' (')[0]}
+          <FlaskConical size={18} /> Try the model on this patient: {patient.name}
         </h2>
         <p className="muted">
           The model runs in your browser: add a value at the current ICU hour and it recomputes all 246 inputs and
